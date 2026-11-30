@@ -22,7 +22,7 @@ auction_alert.py —— 集合竞价梯队数据邮件（纯数据，不做判�
 
 时间：cron 7:00/7:30/8:00 三点错峰启动，job 内自旋等到 9:25:05 取数，9:26 前发出。
 """
-import os, sys, json, gzip, pickle, smtplib, ssl, time, urllib.request
+import os, sys, json, gzip, pickle, smtplib, ssl, time, urllib.request, base64
 from decimal import Decimal, ROUND_HALF_UP
 from datetime import datetime, timezone, timedelta
 from collections import Counter, defaultdict
@@ -297,6 +297,27 @@ def wait_until(hhmmss):
         time.sleep(5)
 
 
+def already_sent_today():
+    """三个错峰 job 同时到 9:25，workflow 文件锁有竞态；这里用 send.log 二次校验。
+    真实发信的唯一凭据是 send.log 里的 OK 记录（11-30 实测发了 3 封但 send.log 只有 1 条）。"""
+    token = os.environ.get('GH_TOKEN')
+    if not token:
+        return False
+    u = ('https://api.github.com/repos/nn20261011-beep/stock-signal-push/contents/'
+         '_push_logs/send.log?ref=main')
+    try:
+        req = urllib.request.Request(u, headers={'User-Agent': UA['User-Agent'],
+                                                'Authorization': 'token ' + token})
+        j = json.loads(urllib.request.urlopen(req, timeout=15).read())
+        txt = base64.b64decode(j['content']).decode('utf-8', 'ignore')
+        today = datetime.now(BJ).strftime('%Y-%m-%d')
+        return any(l.startswith(today) and '【竞价梯队' in l and l.rstrip().endswith('| OK')
+                   for l in txt.split('\n'))
+    except Exception as e:
+        print('去重检查失败，按未发处理:', e, flush=True)
+        return False
+
+
 def main():
     dry = '--dry' in sys.argv
     force = '--force' in sys.argv
@@ -305,6 +326,9 @@ def main():
             print('已过竞价窗口，退出', flush=True)
             return
         wait_until('092505')
+        if already_sent_today():
+            print('今日竞价邮件已发（send.log 有 OK），退出', flush=True)
+            return
 
     K = load_hist()
     yday, rows = yesterday_limit_up(K)
