@@ -2,12 +2,10 @@
 """
 auction_alert.py —— 集合竞价梯队 + 竞价选股（9:26 一封邮件）
 
-正文：① 指数 8 项  ② 昨日涨停股按连板梯队分组（含距板档数、题材地位）  ③ 竞价选股
+正文：① 指数 8 项  ② 昨日涨停股按梯队（含距板档数/题材/地位）  ③ 竞价选股（含昨封单强度）
 
-竞价选股：竞价涨幅 >= 5% 且 昨日连板 >= 2
-  → 全历史 693 笔，封板 55.6%、摸板 85.4%，日均 3.1 只
-
-题材地位：按连板+竞价涨幅在同题材内排序，第1=龙头、前1/3=前排、后1/3=后排、其余中位
+竞价选股：竞价涨幅 >= 5% 且 昨日连板 >= 2 → 全历史 693 笔，封板 55.6%、摸板 85.4%
+封单强度：封成比>2% + 10点前封 + 零开板 → 次日连板 54.5%（基线 16.5%，3个月样本）
 
 时间：cron 北京 6:00/7:00/8:00 三点错峰，自旋到 9:25:05，9:26 前发出。timeout >= 240 分钟。
 """
@@ -171,6 +169,62 @@ def minute_auction_vols(code):
     return {}
 
 
+def ths_prev_strength(yday):
+    dt = (yday or '').replace('-', '')
+    if not dt:
+        return {}
+    F = ('199112,10,9001,330323,330324,330325,9002,330329,133971,133970,'
+         '1968584,3475914,9003,9004')
+    out = {}
+    for page in range(1, 5):
+        u = ('https://data.10jqka.com.cn/dataapi/limit_up/limit_up_pool?page=%d&limit=200'
+             '&field=' % page + F + '&filter=HS,GEM2STAR&order_field=330324&order_type=0&date=' + dt)
+        rows = []
+        for att in range(2):
+            try:
+                j = json.loads(urllib.request.urlopen(urllib.request.Request(
+                    u, headers={'User-Agent': UA['User-Agent'],
+                                'Referer': 'https://data.10jqka.com.cn/'}), timeout=12).read().decode('utf-8', 'ignore'))
+                rows = (j.get('data') or {}).get('info') or []
+                break
+            except Exception:
+                time.sleep(0.4)
+        if not rows:
+            break
+        for x in rows:
+            c = str(x.get('code') or '').zfill(6)
+            oa, cv = x.get('order_amount'), x.get('currency_value')
+            ts = x.get('first_limit_up_time')
+            hhmm = ''
+            if ts:
+                try:
+                    hhmm = datetime.fromtimestamp(int(ts), BJ).strftime('%H:%M')
+                except Exception:
+                    hhmm = ''
+            fcr = (oa / cv * 100) if (oa and cv) else None
+            out[c] = (round(fcr, 2) if fcr is not None else None, hhmm,
+                      int(x.get('open_num') or 0))
+        if len(rows) < 200:
+            break
+        time.sleep(0.12)
+    return out
+
+
+def strength_tag(fcr, hhmm, opens):
+    """回测：封成比>2% + 10点前封 + 零开板 → 次日连板 54.5%（基线 16.5%）"""
+    if fcr is None:
+        return ''
+    m = 999
+    if hhmm and ':' in hhmm:
+        h, mi = hhmm.split(':')
+        m = int(h) * 60 + int(mi)
+    if fcr >= 2 and m < 600 and opens == 0:
+        return '<b style="color:#c0392b">强封</b>'
+    if fcr >= 1 and m < 630:
+        return '中强'
+    return ''
+
+
 def fetch_indexes():
     out = []
     for q, kmap in [('sh000001,sz399001,sz399006',
@@ -206,7 +260,7 @@ def fetch_indexes():
     return out
 
 
-def build(rows, idx):
+def build(rows, idx, strength=None):
     cnt = Counter(r['bd'] for r in rows)
     parts = ['%s%d' % ('首板' if b == 1 else '%d板' % b, cnt[b]) for b in sorted(cnt, reverse=True)]
     subj = '【竞价梯队 09:26】' + ' '.join(parts)
@@ -269,6 +323,7 @@ def build(rows, idx):
                         con_txt, r['con_zt_n'], r['con_rank'], r.get('rank_tag', '—')))
     body.append('</table>')
 
+    strength = strength or {}
     picks = [r for r in rows if r['gapo'] >= 5.0 and r['bd'] >= 2]
     picks.sort(key=lambda x: (-(1 if abs(x['open'] - x['limit']) < 0.005 else 0), -x['gapo']))
     body.append(f'<h3 style="font-size:14px;margin:18px 0 7px">竞价选股 · {len(picks)} 只 '
@@ -286,11 +341,17 @@ def build(rows, idx):
                     '<th align=right style="padding:6px 9px">涨停价</th>'
                     '<th align=left style="padding:6px 9px">状态</th>'
                     '<th align=left style="padding:6px 9px">题材</th>'
-                    '<th align=left style="padding:6px 9px">题材地位</th></tr>')
+                    '<th align=right style="padding:6px 9px">昨封成比</th>'
+                    '<th align=right style="padding:6px 9px">昨首封</th>'
+                    '<th align=left style="padding:6px 9px">强度</th></tr>')
         for r in picks:
             is_limit = abs(r['open'] - r['limit']) < 0.005
             state = ('<b style="color:#c0392b">开盘涨停</b>（可能一字，需排队）' if is_limit
                      else '<span style="color:#b45309">高开待封</span>')
+            _s = strength.get(r['code'])
+            _fcr = ('%.1f%%' % _s[0]) if (_s and _s[0] is not None) else '—'
+            _hm = (_s[1] or '—') if _s else '—'
+            _tag = strength_tag(*_s) if _s else ''
             body.append('<tr><td style="padding:5px 9px;border-top:1px solid #eef0f2"><b>%s(%s)</b></td>'
                         '<td align=right style="padding:5px 9px;border-top:1px solid #eef0f2">%d板</td>'
                         '<td align=right style="padding:5px 9px;border-top:1px solid #eef0f2;color:#c0392b"><b>%+.2f%%</b></td>'
@@ -299,12 +360,14 @@ def build(rows, idx):
                         '<td align=right style="padding:5px 9px;border-top:1px solid #eef0f2">%.2f</td>'
                         '<td style="padding:5px 9px;border-top:1px solid #eef0f2">%s</td>'
                         '<td style="padding:5px 9px;border-top:1px solid #eef0f2">%s</td>'
+                        '<td align=right style="padding:5px 9px;border-top:1px solid #eef0f2">%s</td>'
+                        '<td align=right style="padding:5px 9px;border-top:1px solid #eef0f2">%s</td>'
                         '<td style="padding:5px 9px;border-top:1px solid #eef0f2">%s</td></tr>' % (
                             r['name'], r['code'], r['bd'], r['gapo'],
                             max(0, round((r['limit'] - r['open']) / 0.01)),
                             r['open'], r['limit'], state,
                             '/'.join(r.get('concepts', [])[:3]) or '—',
-                            '%s %s' % (r.get('rank_tag', '—'), r.get('con_rank', ''))))
+                            _fcr, _hm, _tag))
         body.append('</table>')
     body.append('</div>')
     return subj, ''.join(body)
@@ -434,7 +497,9 @@ def main():
 
     out.sort(key=lambda r: (-r['bd'], -r['gapo']))
     idx = fetch_indexes()
-    subj, html = build(out, idx)
+    strength = ths_prev_strength(yday)
+    print('昨日封单强度 %d 只' % len(strength), flush=True)
+    subj, html = build(out, idx, strength)
     print('标题:', subj, flush=True)
     print('竞价量来源分布:', Counter(r['auc_src'] for r in out), flush=True)
 
