@@ -1,26 +1,24 @@
 # -*- coding: utf-8 -*-
 """
-auction_alert.py —— 集合竞价梯队数据邮件（纯数据，不做判断，不套战法）
+auction_alert.py —— 集合竞价梯队 + 竞价选股（9:26 一封邮件）
 
-标题：【竞价梯队 09:26】5板1 4板2 3板4 2板4 首板35
-正文：① 指数 8 项  ② 昨日涨停股按连板梯队分组
+正文：① 指数 8 项  ② 昨日涨停股按连板梯队分组  ③ 竞价选股（新增）
 
-口径（2026-11-26 修正）：
+竞价选股规则（全历史 627,893 条样本回测）：
+  竞价涨幅 >= 5% 且 昨日连板 >= 2
+  → 693 笔，收盘封板 55.6%、盘中摸板 85.4%，日均 3.1 只
+  剔除一字板后基线（竞价>=5% 非一字）只有 47.4%/69.6%
+  注：9:25 无法预知是否一字，故开盘即涨停的票单列并标注「可能一字，需排队」
+
+口径：
   竞价涨幅 = 今开 / 昨收 − 1
-  量比昨日 = 今日竞价量 / **昨日竞价量**（不是昨日全天量）
+  量比昨日 = 今日竞价量 / **昨日竞价量**
   量比5日  = 今日竞价量 / 前 5 个交易日竞价量均值
-  题材     = 东财 F10 CoreConception 细分概念串（比 slist 多 10 个概念，如人形机器人/CPO/先进封装）
-  题材昨日涨停数 / 题材内排名 = 按「主概念」算，主概念=该股概念中池内命中最多的
+  题材     = 东财 F10 CoreConception 细分概念串
   近5日开盘涨幅 = 逐日 open/prev_close−1，旧→新；一字 = 开=高=低=收=涨停价
 
-数据源：
-  昨日涨停与连板：_hist.pkl.gz（evening job 每晚更新）
-  今开：腾讯 f[5]；今日竞价量：9:25 用 f[6]（待实测），回放用分时 0930 首笔
-  昨日/前5日竞价量：腾讯 day/query 每日 0930 首笔累计量
-  题材：东财 emweb PC_HSF10/CoreConception（失败回落 push2 slist）
-  指数：腾讯 sh000001/sz399001/sz399006 + hkHSI + usDJI/usIXIC；日经/KOSPI 用新浪 b_NKY/b_KOSPI
-
-时间：cron 7:00/7:30/8:00 三点错峰启动，job 内自旋等到 9:25:05 取数，9:26 前发出。
+时间：cron 北京 6:00/7:00/8:00 三点错峰，job 内自旋等到 9:25:05，9:26 前发出。
+timeout 必须 >= 240 分钟（11-27 因 timeout=10 被杀，未等到 9:25）。
 """
 import os, sys, json, gzip, pickle, smtplib, ssl, time, urllib.request, base64
 from decimal import Decimal, ROUND_HALF_UP
@@ -276,7 +274,39 @@ def build(rows, idx):
                         ('%.2f' % r['vr_5']) if r.get('vr_5') is not None else '—',
                         seq_txt, ('%d' % n_one) if n_one else '—',
                         con_txt, r['con_zt_n'], r['con_rank']))
-    body.append('</table></div>')
+    body.append('</table>')
+
+    picks = [r for r in rows if r['gapo'] >= 5.0 and r['bd'] >= 2]
+    picks.sort(key=lambda x: (-(1 if abs(x['open'] - x['limit']) < 0.005 else 0), -x['gapo']))
+    body.append(f'<h3 style="font-size:14px;margin:18px 0 7px">竞价选股 · {len(picks)} 只 '
+                '<span style="font-weight:400;font-size:11.5px;color:#6b7280">'
+                '规则：竞价涨幅≥5% + 昨日连板≥2；全历史 693 笔，封板 55.6%、摸板 85.4%</span></h3>')
+    if not picks:
+        body.append('<p style="font-size:12px;color:#6b7280;margin:0">今日无票满足条件。</p>')
+    else:
+        body.append('<table style="border-collapse:collapse;font-size:12px">'
+                    '<tr style="background:#fef3c7"><th align=left style="padding:6px 9px">名称(代码)</th>'
+                    '<th align=right style="padding:6px 9px">昨连板</th>'
+                    '<th align=right style="padding:6px 9px">竞价涨幅</th>'
+                    '<th align=right style="padding:6px 9px">开盘</th>'
+                    '<th align=right style="padding:6px 9px">涨停价</th>'
+                    '<th align=left style="padding:6px 9px">状态</th>'
+                    '<th align=left style="padding:6px 9px">题材</th></tr>')
+        for r in picks:
+            is_limit = abs(r['open'] - r['limit']) < 0.005
+            state = ('<b style="color:#c0392b">开盘涨停</b>（可能一字，需排队）' if is_limit
+                     else '<span style="color:#b45309">高开待封</span>')
+            body.append('<tr><td style="padding:5px 9px;border-top:1px solid #eef0f2"><b>%s(%s)</b></td>'
+                        '<td align=right style="padding:5px 9px;border-top:1px solid #eef0f2">%d板</td>'
+                        '<td align=right style="padding:5px 9px;border-top:1px solid #eef0f2;color:#c0392b"><b>%+.2f%%</b></td>'
+                        '<td align=right style="padding:5px 9px;border-top:1px solid #eef0f2">%.2f</td>'
+                        '<td align=right style="padding:5px 9px;border-top:1px solid #eef0f2">%.2f</td>'
+                        '<td style="padding:5px 9px;border-top:1px solid #eef0f2">%s</td>'
+                        '<td style="padding:5px 9px;border-top:1px solid #eef0f2">%s</td></tr>' % (
+                            r['name'], r['code'], r['bd'], r['gapo'], r['open'], r['limit'], state,
+                            '/'.join(r.get('concepts', [])[:3]) or '—'))
+        body.append('</table>')
+    body.append('</div>')
     return subj, ''.join(body)
 
 
@@ -298,8 +328,7 @@ def wait_until(hhmmss):
 
 
 def already_sent_today():
-    """三个错峰 job 同时到 9:25，workflow 文件锁有竞态；这里用 send.log 二次校验。
-    真实发信的唯一凭据是 send.log 里的 OK 记录（11-30 实测发了 3 封但 send.log 只有 1 条）。"""
+    """三个错峰 job 同时到 9:25，workflow 文件锁有竞态；这里用 send.log 二次校验。"""
     token = os.environ.get('GH_TOKEN')
     if not token:
         return False
@@ -367,6 +396,7 @@ def main():
         auc5 = sum(pv) / len(pv) if pv else None
         out.append(dict(
             code=c, name=q['name'], prev_close=r['prev_close'], open=q['open'],
+            limit=zt_price(r['prev_close']),
             gapo=round((q['open'] / r['prev_close'] - 1) * 100, 2), bd=r['bd'],
             seq5=r.get('seq5') or [], concepts=cons.get(c) or [],
             auc_src=src, auc_today=auc_today,
