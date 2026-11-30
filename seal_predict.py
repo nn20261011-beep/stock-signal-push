@@ -1,16 +1,19 @@
 # -*- coding: utf-8 -*-
 """
-seal_predict.py —— 盘中「即将封板」预警
+seal_predict.py —— 盘中「即将封板」预警（带题材与题材内地位）
 
-规则（样本外 222 次验证）：
-  距涨停 1.2%~2% ＋ 现价在当日均价上方 ＋ 当日量能放大(>1.5倍5日均量)
-  → 封板率 18.5%（全样本基础率 3.0%，提升约 6 倍），平均提前 1.8 分钟
+规则：
+  距涨停上限（分时段递进）：上午 1.2~2.0%，13:00-14:00 收紧到 1.2~1.7%，
+                            14:00 后收紧到 1.2~1.5%
+  ＋ 现价在当日均价上方
+  ＋ 当日量能 > 1.5 倍（5日均量按已过交易时间折算）
+  ＋ 当日尚未触板；同一只票当天只推一次
 
-诚实边界：只用价+量，没用买卖盘口。18.5% 意味着每推 5 次约 1 次真封板，
-         所以只作为「盯盘提示」，不是买入指令。
+新增题材列：
+  该股所属题材今日已涨停几只（同花顺涨停池 reason_type 聚合）
+  题材内地位：同题材里连板最高者为「题材龙头」，否则显示第 N 位
 
-时间闸门：只在 9:35~14:50 运行；其余时段直接退出。
-不再限制每天推送封数与每封只数——只保留「同一只票当天不重复推」。
+时间闸门：只在 9:35~14:50 运行，午休跳过。
 """
 import os, sys, json, gzip, pickle, smtplib, ssl, time
 import urllib.request
@@ -28,6 +31,64 @@ SMTP_PASS = os.environ.get('SMTP_PASS', 'xfboalpjikugjfgg')
 MAIL_TO = os.environ.get('MAIL_TO', 'h1533165068@qq.com')
 UA = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'}
 
+SKIP_BD = ['板块', '首亏', '预减', '预增', '高市净率', '破发', '昨日', '热股', '最近多板',
+           '微利', 'ST', '重仓', '融资融券', '转债', '增持', '回购', '举牌', '低价', '连续亏损',
+           '高振幅', '高换手', '含一字', '打二板']
+GEN_BD = ['沪股通', '深股通', '标准普尔', '富时罗素', 'MSCI中国', '中证500', '中盘股', '小盘股',
+          '大盘股', '中盘成长', '小盘成长', '大盘成长', '题材股', '高市盈率', '破增发价股', '破净股',
+          '股权激励', '基金减仓', '基金增仓', 'QFII新进', 'QFII重仓', '私募新进', '保险新进', '外资背景',
+          '趋势股', '近期新高', '百日新高', '历史新高', '反转股', '价值股', '成长股',
+          '消费风格', '科技风格', '央国企改革', 'AH股', 'AB股', '上证380', '深证100R', 'HS300_',
+          'IPO受益', '中特估', '周期股', '百元股', '低价股', '超跌股', '股权分散',
+          '业绩预降', '2026中报扭亏', '2026中报预减', '高成长股', '深成500', '标普500', '创投']
+
+
+def f10_concepts(code):
+    """只对命中票实时拉东财 F10 概念，避免依赖大映射文件"""
+    pre = 'SH' if code.startswith('6') else 'SZ'
+    u = ('https://emweb.securities.eastmoney.com/PC_HSF10/CoreConception/PageAjax?code=%s%s'
+         % (pre, code))
+    for _ in range(2):
+        try:
+            j = json.loads(urllib.request.urlopen(urllib.request.Request(
+                u, headers={'User-Agent': UA['User-Agent'],
+                            'Referer': 'https://emweb.securities.eastmoney.com/'}), timeout=10).read())
+            got = [x['BOARD_NAME'].strip() for x in j.get('ssbk', [])]
+            got = [x for x in got if not any(k in x for k in SKIP_BD) and x not in GEN_BD]
+            if got:
+                return got
+        except Exception:
+            time.sleep(0.2)
+    return []
+
+
+def ths_theme_heat():
+    """拉同花顺当日涨停池，返回 {关键词: 今日已涨停数} 和 {code: (reason, high_days)}"""
+    u = ('https://data.10jqka.com.cn/dataapi/limit_up/limit_up_pool?page=1&limit=200'
+         '&field=10,9001,330323,330324,330329&filter=HS,GEM2STAR'
+         '&order_field=330324&order_type=0')
+    heat = {}
+    info = {}
+    for att in range(2):
+        try:
+            j = json.loads(urllib.request.urlopen(urllib.request.Request(
+                u, headers={'User-Agent': UA['User-Agent'],
+                            'Referer': 'https://data.10jqka.com.cn/'}), timeout=12).read().decode('utf-8', 'ignore'))
+            rows = (j.get('data') or {}).get('info') or []
+            for x in rows:
+                c = str(x.get('code') or '').zfill(6)
+                reason = x.get('reason_type') or ''
+                info[c] = (reason, x.get('high_days') or '')
+                for k in reason.replace('＋', '+').split('+'):
+                    k = k.strip()
+                    if k:
+                        heat[k] = heat.get(k, 0) + 1
+            if rows:
+                return heat, info
+        except Exception:
+            time.sleep(0.5)
+    return heat, info
+
 
 def load_codes():
     p = os.path.join(BASE, 'universe.json')
@@ -41,7 +102,7 @@ def load_v5(K):
         if len(ds) < 6:
             continue
         v5 = sum(v[d][4] for d in ds[-6:-1]) / 5
-        out[c] = (v5, v[ds[-1]][1])     # 5日均量、最新收盘（作昨收）
+        out[c] = (v5, v[ds[-1]][1])
     return out
 
 
@@ -94,7 +155,6 @@ def main():
         if not (935 <= hm <= 1450):
             print('%s 不在盘中窗口(9:35~14:50)，跳过' % now.strftime('%H:%M'), flush=True)
             return
-        # 午休跳过
         if 1130 < hm < 1300:
             print('午休时段，跳过', flush=True)
             return
@@ -107,7 +167,6 @@ def main():
     Q = quotes(codes)
     print('行情 %d 只' % len(Q), flush=True)
 
-    # 当天已推送过的票不再推（避免同一只票 5 分钟内重复轰炸）
     sent_fp = os.path.join(LOG, 'seal_sent_%s.json' % now.strftime('%Y%m%d'))
     sent = {}
     if os.path.exists(sent_fp):
@@ -121,7 +180,6 @@ def main():
             continue
         if c not in ref:
             continue
-        # ST / 退市股不过滤时会推 *ST 票（11-24 推过 *ST春兴、11-25 推过 *ST启环）
         if 'ST' in v['name'] or '退' in v['name']:
             continue
         v5, last_close = ref[c]
@@ -129,36 +187,36 @@ def main():
         p = v['price']
         if prev <= 0 or p <= 0 or v['high'] <= 0:
             continue
-        # 涨停价用 Decimal 四舍五入到分；float round(13.145,2)=13.14 会算错 1 分
         limit = float((Decimal(str(prev)) * Decimal('1.10')).quantize(
             Decimal('0.01'), rounding=ROUND_HALF_UP))
-        # 只推「今日尚未触板」的票 —— 11 年回测：一次封死 +3.45%，
-        # 开过板再追 -2.94%，逐年差值 2.16~20.64 点从未反转
         if v['high'] >= limit * 0.998:
             continue
         dist = (limit / p - 1) * 100
-        if not (1.2 <= dist <= 2.0):
+        _hm = now.hour * 60 + now.minute
+        if _hm >= 840:
+            _lo, _hi = 1.2, 1.5
+        elif _hm >= 780:
+            _lo, _hi = 1.2, 1.7
+        else:
+            _lo, _hi = 1.2, 2.0
+        if not (_lo <= dist <= _hi):
             continue
         if v['amount'] <= 0 or v['vol'] <= 0:
             continue
-        avg = v['amount'] * 100.0 / v['vol']      # 成交额(万)/成交量(手) → 元
+        avg = v['amount'] * 100.0 / v['vol']
         if not (p > avg):
             continue
-        # 量能必须按「已过交易时间」折算：v5 是 5 日全天均量，
-        # 而 v['vol'] 是盘中累计量，直接相除在早盘永远 <1（旧版因此命中恒为 0）
         hm = now.hour * 60 + now.minute
-        if hm <= 570:            # 9:30 前
+        if hm <= 570:
             elapsed = 1
-        elif hm <= 690:          # 9:30~11:30
+        elif hm <= 690:
             elapsed = hm - 570
-        elif hm < 780:           # 午休
+        elif hm < 780:
             elapsed = 120
-        elif hm < 900:           # 13:00~15:00
+        elif hm < 900:
             elapsed = 120 + hm - 780
-        else:                    # 收盘后（dry/force 回测）
+        else:
             elapsed = 240
-        # 单位统一：_hist.pkl.gz 存的是「股」(live_fetch.py:51 手×100)，
-        # 实时行情 f[6] 是「手」。不换算会让量能比恒小于 0.02。
         v5_hand = v5 / 100.0
         expected = v5_hand * max(elapsed, 1) / 240.0
         vr = v['vol'] / expected if expected > 0 else 0
@@ -166,13 +224,11 @@ def main():
             continue
         hits.append(dict(code=c, name=v['name'], price=p, limit=limit,
                          dist=round(dist, 2), gap=round((p / prev - 1) * 100, 2),
-                         above=round(p / avg, 3), vr=round(vr, 2)))
+                         above=round(p / avg, 3), vr=round(vr, 2),
+                         con='', heat=0, tag=''))
     hits.sort(key=lambda x: x['dist'])
-    # 已删除 hits[:2] 与每日 3 封限制：本周实测 16 封 25 只、收盘封板率 44%，
-    # 限制只会自废额度（11-25 金牛化工 10:19/10:59 被推两次）。
     print('命中 %d 只' % len(hits), flush=True)
 
-    # 记录本次推送的票（同一只当天不重复推，唯一保留的去重）
     if hits and not dry:
         for h in hits:
             sent[h['code']] = now.strftime('%H:%M')
@@ -184,33 +240,68 @@ def main():
     if not hits:
         return
 
-    # 标题直接给关键字段：名称(代码) 现价→涨停价，收件箱不点开就能判断
+    heat, ths_info = ths_theme_heat()
+    from concurrent.futures import ThreadPoolExecutor as _TPE
+    with _TPE(max_workers=5) as _ex:
+        _cm = dict(zip([h['code'] for h in hits], _ex.map(f10_concepts, [h['code'] for h in hits])))
+    for h in hits:
+        core = _cm.get(h['code']) or []
+        best_k, best_n = '', 0
+        for k in core:
+            n = heat.get(k, 0)
+            if n == 0 and len(k) >= 2:
+                n = sum(cnt for kw, cnt in heat.items() if len(kw) >= 2 and (k in kw or kw in k))
+                if n:
+                    best_k, best_n = k, n
+                    continue
+            if n > best_n:
+                best_k, best_n = k, n
+        h['con'] = best_k or ('/'.join(core[:2]) if core else '')
+        h['heat'] = best_n
+        if best_k and ths_info:
+            peers = [c for c, (r, hd) in ths_info.items()
+                     if best_k in (r or '').replace('＋', '+').split('+')]
+            def bdnum(hd):
+                if not hd: return 1
+                if hd == '首板': return 1
+                if '板' in hd:
+                    try: return int(hd.split('天')[-1].replace('板', ''))
+                    except Exception: return 1
+                return 1
+            my_bd = bdnum(ths_info.get(h['code'], ('', ''))[1]) if h['code'] in ths_info else 1
+            higher = sum(1 for c in peers if c != h['code'] and bdnum(ths_info[c][1]) > my_bd)
+            h['tag'] = ('<b style="color:#c0392b">题材龙头</b>' if higher == 0
+                        else '题材第%d' % (higher + 1))
+    print('题材热度 %d 个关键词' % len(heat), flush=True)
+
     parts = ['%s(%s) %.2f→%.2f' % (h['name'], h['code'], h['price'], h['limit']) for h in hits]
     subj = '【封板%s】%s %s' % (now.strftime('%H:%M'), len(hits), ' | '.join(parts))
 
-    # 正文只保留差异信息；固定废话（规则/样本外/盯盘提示）不再每封重复
-    body = ['<div style="font-family:Microsoft YaHei,sans-serif;max-width:720px;color:#111">']
+    body = ['<div style="font-family:Microsoft YaHei,sans-serif;max-width:820px;color:#111">']
     body.append('<table style="width:100%;border-collapse:collapse;font-size:13px">')
     body.append('<tr style="background:#f9fafb"><th align=left>名称(代码)</th>'
                 '<th align=right>现价</th><th align=right>涨停价</th><th align=right>距涨停</th>'
-                '<th align=right>涨幅</th><th align=right>量能</th></tr>')
+                '<th align=right>涨幅</th><th align=right>量能</th>'
+                '<th align=left>题材(今日已涨停)</th><th align=left>地位</th></tr>')
     for h in hits:
         body.append('<tr><td><b>%s(%s)</b></td><td align=right>%.2f</td>'
                     '<td align=right>%.2f</td><td align=right style="color:#c00"><b>%.2f%%</b></td>'
-                    '<td align=right>%+.2f%%</td><td align=right>%.1f倍</td></tr>' % (
-                        h['name'], h['code'], h['price'], h['limit'], h['dist'], h['gap'], h['vr']))
+                    '<td align=right>%+.2f%%</td><td align=right>%.1f倍</td>'
+                    '<td>%s%s</td><td>%s</td></tr>' % (
+                        h['name'], h['code'], h['price'], h['limit'], h['dist'], h['gap'], h['vr'],
+                        h['con'] or '—', ('(%d只)' % h['heat']) if h['heat'] else '', h['tag'] or '—'))
     body.append('</table></div>')
     html = ''.join(body)
 
     if dry:
         print('[DRY]', subj, flush=True)
         for h in hits:
-            print('  %s %s 现价%.2f 距涨停%.2f%% 量能%.1f倍' % (
-                h['code'], h['name'], h['price'], h['dist'], h['vr']), flush=True)
+            print('  %s %s 现价%.2f 距涨停%.2f%% 量能%.1f倍 题材=%s(%d只) 地位=%s' % (
+                h['code'], h['name'], h['price'], h['dist'], h['vr'],
+                h['con'], h['heat'], h['tag']), flush=True)
     else:
         send(subj, html)
         print('已发：%s' % subj, flush=True)
-        # 不再写 seal_count；封数限制已删除
     with open(os.path.join(LOG, 'send.log'), 'a', encoding='utf-8') as f:
         f.write('%s | %s | %d只 | %s\n' % (now.strftime('%Y-%m-%d %H:%M:%S'), subj,
                                            len(hits), 'DRY' if dry else 'OK'))
