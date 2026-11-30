@@ -2,21 +2,14 @@
 """
 auction_alert.py —— 集合竞价梯队 + 竞价选股（9:26 一封邮件）
 
-正文：① 指数 8 项  ② 昨日涨停股按连板梯队分组  ③ 竞价选股
+正文：① 指数 8 项  ② 昨日涨停股按连板梯队分组（含距板档数、题材地位）  ③ 竞价选股
 
-竞价选股规则（全历史 627,893 条样本）：
-  竞价涨幅 >= 5% 且 昨日连板 >= 2
-  → 693 笔，收盘封板 55.6%、盘中摸板 85.4%，日均 3.1 只
-  注：9:25 无法预知是否一字，开盘即涨停的单列并标「可能一字，需排队」
+竞价选股：竞价涨幅 >= 5% 且 昨日连板 >= 2
+  → 全历史 693 笔，封板 55.6%、摸板 85.4%，日均 3.1 只
 
-口径：
-  竞价涨幅 = 今开 / 昨收 − 1
-  距板档数 = (涨停价 − 今开) / 0.01（一分钱一档）
-  量比昨日 = 今日竞价量 / 昨日竞价量；量比5日 = 今日竞价量 / 前5日均
-  题材 = 东财 F10 CoreConception；近5日开盘涨幅旧→新
+题材地位：按连板+竞价涨幅在同题材内排序，第1=龙头、前1/3=前排、后1/3=后排、其余中位
 
-时间：cron 北京 6:00/7:00/8:00 三点错峰，自旋到 9:25:05，9:26 前发出。
-timeout 必须 >= 240 分钟（11-27 因 timeout=10 被杀）。
+时间：cron 北京 6:00/7:00/8:00 三点错峰，自旋到 9:25:05，9:26 前发出。timeout >= 240 分钟。
 """
 import os, sys, json, gzip, pickle, smtplib, ssl, time, urllib.request, base64
 from decimal import Decimal, ROUND_HALF_UP
@@ -158,7 +151,6 @@ def core_concepts(code):
 
 
 def minute_auction_vols(code):
-    """近5日每日 0930 首笔累计量（手）"""
     sec = ('sh' if code.startswith('6') else 'sz') + code
     u = 'https://web.ifzq.gtimg.cn/appstock/app/day/query?code=' + sec
     for att in range(4):
@@ -237,15 +229,15 @@ def build(rows, idx):
     body.append('</table>')
 
     heads = ['梯队', '名称(代码)', '昨收', '今开', '竞价涨幅', '距板档数', '量比昨日', '量比5日',
-             '近5日开盘涨幅', '一字', '题材', '题材涨停', '题材内排名']
+             '近5日开盘涨幅', '一字', '题材', '题材涨停', '题材内排名', '地位']
     body.append('<table style="border-collapse:collapse;font-size:11.5px">')
     body.append('<tr style="background:#f3f4f6">' + ''.join(
         '<th align=%s style="padding:6px 8px;white-space:nowrap">%s</th>'
-        % ('left' if h in ('梯队', '名称(代码)', '题材', '近5日开盘涨幅') else 'right', h) for h in heads) + '</tr>')
+        % ('left' if h in ('梯队', '名称(代码)', '题材', '近5日开盘涨幅', '地位') else 'right', h) for h in heads) + '</tr>')
     last = None
     for r in rows:
         if last is not None and r['bd'] != last:
-            body.append('<tr><td colspan=13 style="border-top:2px solid #d1d5db;padding:0"></td></tr>')
+            body.append('<tr><td colspan=14 style="border-top:2px solid #d1d5db;padding:0"></td></tr>')
         last = r['bd']
         g = r['gapo']
         color = '#c0392b' if g > 0 else ('#1e8449' if g < 0 else '#333')
@@ -266,14 +258,15 @@ def build(rows, idx):
                     '<td align=right style="padding:5px 8px;border-top:1px solid #eef0f2">%s</td>'
                     '<td style="padding:5px 8px;border-top:1px solid #eef0f2">%s</td>'
                     '<td align=right style="padding:5px 8px;border-top:1px solid #eef0f2">%d</td>'
-                    '<td align=right style="padding:5px 8px;border-top:1px solid #eef0f2">%s</td></tr>' % (
+                    '<td align=right style="padding:5px 8px;border-top:1px solid #eef0f2">%s</td>'
+                    '<td style="padding:5px 8px;border-top:1px solid #eef0f2">%s</td></tr>' % (
                         '首板' if r['bd'] == 1 else '%d板' % r['bd'], r['name'], r['code'],
                         r['prev_close'], r['open'], color, g,
                         max(0, round((r['limit'] - r['open']) / 0.01)),
                         ('%.2f' % r['vr_prev']) if r.get('vr_prev') is not None else '—',
                         ('%.2f' % r['vr_5']) if r.get('vr_5') is not None else '—',
                         seq_txt, ('%d' % n_one) if n_one else '—',
-                        con_txt, r['con_zt_n'], r['con_rank']))
+                        con_txt, r['con_zt_n'], r['con_rank'], r.get('rank_tag', '—')))
     body.append('</table>')
 
     picks = [r for r in rows if r['gapo'] >= 5.0 and r['bd'] >= 2]
@@ -292,7 +285,8 @@ def build(rows, idx):
                     '<th align=right style="padding:6px 9px">开盘</th>'
                     '<th align=right style="padding:6px 9px">涨停价</th>'
                     '<th align=left style="padding:6px 9px">状态</th>'
-                    '<th align=left style="padding:6px 9px">题材</th></tr>')
+                    '<th align=left style="padding:6px 9px">题材</th>'
+                    '<th align=left style="padding:6px 9px">题材地位</th></tr>')
         for r in picks:
             is_limit = abs(r['open'] - r['limit']) < 0.005
             state = ('<b style="color:#c0392b">开盘涨停</b>（可能一字，需排队）' if is_limit
@@ -304,11 +298,13 @@ def build(rows, idx):
                         '<td align=right style="padding:5px 9px;border-top:1px solid #eef0f2">%.2f</td>'
                         '<td align=right style="padding:5px 9px;border-top:1px solid #eef0f2">%.2f</td>'
                         '<td style="padding:5px 9px;border-top:1px solid #eef0f2">%s</td>'
+                        '<td style="padding:5px 9px;border-top:1px solid #eef0f2">%s</td>'
                         '<td style="padding:5px 9px;border-top:1px solid #eef0f2">%s</td></tr>' % (
                             r['name'], r['code'], r['bd'], r['gapo'],
                             max(0, round((r['limit'] - r['open']) / 0.01)),
                             r['open'], r['limit'], state,
-                            '/'.join(r.get('concepts', [])[:3]) or '—'))
+                            '/'.join(r.get('concepts', [])[:3]) or '—',
+                            '%s %s' % (r.get('rank_tag', '—'), r.get('con_rank', ''))))
         body.append('</table>')
     body.append('</div>')
     return subj, ''.join(body)
@@ -424,8 +420,17 @@ def main():
         by[r['main_con']].append(r)
     for con, lst in by.items():
         lst.sort(key=lambda x: (-x['bd'], -x['gapo']))
+        n = len(lst)
         for i, r in enumerate(lst, 1):
-            r['con_rank'] = '%d/%d' % (i, len(lst))
+            r['con_rank'] = '%d/%d' % (i, n)
+            if i == 1:
+                r['rank_tag'] = '<b style="color:#c0392b">龙头</b>'
+            elif i <= max(2, n // 3):
+                r['rank_tag'] = '前排'
+            elif i > n * 2 // 3:
+                r['rank_tag'] = '<span style="color:#1e8449">后排</span>'
+            else:
+                r['rank_tag'] = '中位'
 
     out.sort(key=lambda r: (-r['bd'], -r['gapo']))
     idx = fetch_indexes()
