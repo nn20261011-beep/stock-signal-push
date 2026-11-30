@@ -2,9 +2,14 @@
 """
 auction_alert.py —— 集合竞价梯队 + 竞价选股（9:26 一封邮件）
 
-正文：① 指数 8 项  ② 昨日涨停股按梯队（含距板档数/题材/地位）  ③ 竞价选股（含昨封单强度）
+正文：① 指数 8 项  ② 昨日涨停股按「连续板」梯队（同时列出 ths 的「X天Y板」原始口径）
+      ③ 竞价选股（竞价涨幅>=5% + 昨日连板>=2），带昨封成比/昨首封/强度
 
-竞价选股：竞价涨幅 >= 5% 且 昨日连板 >= 2 → 全历史 693 笔，封板 55.6%、摸板 85.4%
+关键口径：
+  「梯队」列 = 真实连续涨停天数（用 _hist 逐日算）
+  「ths天数板」列 = 同花顺原始字段，如「10天8板」= 10个交易日内8次涨停，不等于连板
+  两列必须一起看，否则会把「10天8板、实际连续5板」误读成8连板
+
 封单强度：封成比>2% + 10点前封 + 零开板 → 次日连板 54.5%（基线 16.5%，3个月样本）
 
 时间：cron 北京 6:00/7:00/8:00 三点错峰，自旋到 9:25:05，9:26 前发出。timeout >= 240 分钟。
@@ -170,6 +175,7 @@ def minute_auction_vols(code):
 
 
 def ths_prev_strength(yday):
+    """昨日：{code: (封成比%, 首封HH:MM, 开板次数, ths天数板原文)}"""
     dt = (yday or '').replace('-', '')
     if not dt:
         return {}
@@ -203,15 +209,15 @@ def ths_prev_strength(yday):
                     hhmm = ''
             fcr = (oa / cv * 100) if (oa and cv) else None
             out[c] = (round(fcr, 2) if fcr is not None else None, hhmm,
-                      int(x.get('open_num') or 0))
+                      int(x.get('open_num') or 0), str(x.get('high_days') or ''))
         if len(rows) < 200:
             break
         time.sleep(0.12)
     return out
 
 
-def strength_tag(fcr, hhmm, opens):
-    """回测：封成比>2% + 10点前封 + 零开板 → 次日连板 54.5%（基线 16.5%）"""
+def strength_tag(fcr, hhmm, opens, *args):
+    """封成比>2% + 10点前封 + 零开板 → 次日连板 54.5%（基线 16.5%）"""
     if fcr is None:
         return ''
     m = 999
@@ -265,7 +271,7 @@ def build(rows, idx, strength=None):
     parts = ['%s%d' % ('首板' if b == 1 else '%d板' % b, cnt[b]) for b in sorted(cnt, reverse=True)]
     subj = '【竞价梯队 09:26】' + ' '.join(parts)
 
-    body = ['<div style="font-family:Microsoft YaHei,sans-serif;max-width:1500px;color:#111">']
+    body = ['<div style="font-family:Microsoft YaHei,sans-serif;max-width:1600px;color:#111">']
     body.append('<table style="border-collapse:collapse;font-size:13px;margin-bottom:16px;min-width:360px">'
                 '<tr style="background:#f3f4f6"><th align=left style="padding:6px 14px">指数</th>'
                 '<th align=right style="padding:6px 14px">点位</th>'
@@ -282,16 +288,16 @@ def build(rows, idx, strength=None):
                     % (nm, px, color, c))
     body.append('</table>')
 
-    heads = ['梯队', '名称(代码)', '昨收', '今开', '竞价涨幅', '距板档数', '量比昨日', '量比5日',
+    heads = ['梯队', 'ths天数板', '名称(代码)', '昨收', '今开', '竞价涨幅', '距板档数', '量比昨日', '量比5日',
              '近5日开盘涨幅', '一字', '题材', '题材涨停', '题材内排名', '地位']
     body.append('<table style="border-collapse:collapse;font-size:11.5px">')
     body.append('<tr style="background:#f3f4f6">' + ''.join(
         '<th align=%s style="padding:6px 8px;white-space:nowrap">%s</th>'
-        % ('left' if h in ('梯队', '名称(代码)', '题材', '近5日开盘涨幅', '地位') else 'right', h) for h in heads) + '</tr>')
+        % ('left' if h in ('梯队', '名称(代码)', '题材', '近5日开盘涨幅', '地位', 'ths天数板') else 'right', h) for h in heads) + '</tr>')
     last = None
     for r in rows:
         if last is not None and r['bd'] != last:
-            body.append('<tr><td colspan=14 style="border-top:2px solid #d1d5db;padding:0"></td></tr>')
+            body.append('<tr><td colspan=15 style="border-top:2px solid #d1d5db;padding:0"></td></tr>')
         last = r['bd']
         g = r['gapo']
         color = '#c0392b' if g > 0 else ('#1e8449' if g < 0 else '#333')
@@ -301,6 +307,7 @@ def build(rows, idx, strength=None):
         con_txt = '/'.join(r.get('concepts', [])[:6]) or '—'
         body.append('<tr>'
                     '<td style="padding:5px 8px;border-top:1px solid #eef0f2">%s</td>'
+                    '<td style="padding:5px 8px;border-top:1px solid #eef0f2;color:#6b7280">%s</td>'
                     '<td style="padding:5px 8px;border-top:1px solid #eef0f2"><b>%s(%s)</b></td>'
                     '<td align=right style="padding:5px 8px;border-top:1px solid #eef0f2">%.2f</td>'
                     '<td align=right style="padding:5px 8px;border-top:1px solid #eef0f2">%.2f</td>'
@@ -314,7 +321,9 @@ def build(rows, idx, strength=None):
                     '<td align=right style="padding:5px 8px;border-top:1px solid #eef0f2">%d</td>'
                     '<td align=right style="padding:5px 8px;border-top:1px solid #eef0f2">%s</td>'
                     '<td style="padding:5px 8px;border-top:1px solid #eef0f2">%s</td></tr>' % (
-                        '首板' if r['bd'] == 1 else '%d板' % r['bd'], r['name'], r['code'],
+                        '首板' if r['bd'] == 1 else '%d板' % r['bd'],
+                        (strength[r['code']][3] if (r['code'] in strength and len(strength[r['code']]) > 3 and strength[r['code']][3]) else '—'),
+                        r['name'], r['code'],
                         r['prev_close'], r['open'], color, g,
                         max(0, round((r['limit'] - r['open']) / 0.01)),
                         ('%.2f' % r['vr_prev']) if r.get('vr_prev') is not None else '—',
@@ -348,10 +357,6 @@ def build(rows, idx, strength=None):
             is_limit = abs(r['open'] - r['limit']) < 0.005
             state = ('<b style="color:#c0392b">开盘涨停</b>（可能一字，需排队）' if is_limit
                      else '<span style="color:#b45309">高开待封</span>')
-            _s = strength.get(r['code'])
-            _fcr = ('%.1f%%' % _s[0]) if (_s and _s[0] is not None) else '—'
-            _hm = (_s[1] or '—') if _s else '—'
-            _tag = strength_tag(*_s) if _s else ''
             body.append('<tr><td style="padding:5px 9px;border-top:1px solid #eef0f2"><b>%s(%s)</b></td>'
                         '<td align=right style="padding:5px 9px;border-top:1px solid #eef0f2">%d板</td>'
                         '<td align=right style="padding:5px 9px;border-top:1px solid #eef0f2;color:#c0392b"><b>%+.2f%%</b></td>'
@@ -367,7 +372,9 @@ def build(rows, idx, strength=None):
                             max(0, round((r['limit'] - r['open']) / 0.01)),
                             r['open'], r['limit'], state,
                             '/'.join(r.get('concepts', [])[:3]) or '—',
-                            _fcr, _hm, _tag))
+                            ('%.1f%%' % strength[r['code']][0]) if (r['code'] in strength and strength[r['code']][0] is not None) else '—',
+                            (strength[r['code']][1] or '—') if r['code'] in strength else '—',
+                            strength_tag(*strength[r['code']]) if r['code'] in strength else ''))
         body.append('</table>')
     body.append('</div>')
     return subj, ''.join(body)
