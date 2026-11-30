@@ -2,23 +2,21 @@
 """
 auction_alert.py —— 集合竞价梯队 + 竞价选股（9:26 一封邮件）
 
-正文：① 指数 8 项  ② 昨日涨停股按连板梯队分组  ③ 竞价选股（新增）
+正文：① 指数 8 项  ② 昨日涨停股按连板梯队分组  ③ 竞价选股
 
-竞价选股规则（全历史 627,893 条样本回测）：
+竞价选股规则（全历史 627,893 条样本）：
   竞价涨幅 >= 5% 且 昨日连板 >= 2
   → 693 笔，收盘封板 55.6%、盘中摸板 85.4%，日均 3.1 只
-  剔除一字板后基线（竞价>=5% 非一字）只有 47.4%/69.6%
-  注：9:25 无法预知是否一字，故开盘即涨停的票单列并标注「可能一字，需排队」
+  注：9:25 无法预知是否一字，开盘即涨停的单列并标「可能一字，需排队」
 
 口径：
   竞价涨幅 = 今开 / 昨收 − 1
-  量比昨日 = 今日竞价量 / **昨日竞价量**
-  量比5日  = 今日竞价量 / 前 5 个交易日竞价量均值
-  题材     = 东财 F10 CoreConception 细分概念串
-  近5日开盘涨幅 = 逐日 open/prev_close−1，旧→新；一字 = 开=高=低=收=涨停价
+  距板档数 = (涨停价 − 今开) / 0.01（一分钱一档）
+  量比昨日 = 今日竞价量 / 昨日竞价量；量比5日 = 今日竞价量 / 前5日均
+  题材 = 东财 F10 CoreConception；近5日开盘涨幅旧→新
 
-时间：cron 北京 6:00/7:00/8:00 三点错峰，job 内自旋等到 9:25:05，9:26 前发出。
-timeout 必须 >= 240 分钟（11-27 因 timeout=10 被杀，未等到 9:25）。
+时间：cron 北京 6:00/7:00/8:00 三点错峰，自旋到 9:25:05，9:26 前发出。
+timeout 必须 >= 240 分钟（11-27 因 timeout=10 被杀）。
 """
 import os, sys, json, gzip, pickle, smtplib, ssl, time, urllib.request, base64
 from decimal import Decimal, ROUND_HALF_UP
@@ -238,7 +236,7 @@ def build(rows, idx):
                     % (nm, px, color, c))
     body.append('</table>')
 
-    heads = ['梯队', '名称(代码)', '昨收', '今开', '竞价涨幅', '量比昨日', '量比5日',
+    heads = ['梯队', '名称(代码)', '昨收', '今开', '竞价涨幅', '距板档数', '量比昨日', '量比5日',
              '近5日开盘涨幅', '一字', '题材', '题材涨停', '题材内排名']
     body.append('<table style="border-collapse:collapse;font-size:11.5px">')
     body.append('<tr style="background:#f3f4f6">' + ''.join(
@@ -247,7 +245,7 @@ def build(rows, idx):
     last = None
     for r in rows:
         if last is not None and r['bd'] != last:
-            body.append('<tr><td colspan=12 style="border-top:2px solid #d1d5db;padding:0"></td></tr>')
+            body.append('<tr><td colspan=13 style="border-top:2px solid #d1d5db;padding:0"></td></tr>')
         last = r['bd']
         g = r['gapo']
         color = '#c0392b' if g > 0 else ('#1e8449' if g < 0 else '#333')
@@ -261,6 +259,7 @@ def build(rows, idx):
                     '<td align=right style="padding:5px 8px;border-top:1px solid #eef0f2">%.2f</td>'
                     '<td align=right style="padding:5px 8px;border-top:1px solid #eef0f2">%.2f</td>'
                     '<td align=right style="padding:5px 8px;border-top:1px solid #eef0f2;color:%s"><b>%+.2f%%</b></td>'
+                    '<td align=right style="padding:5px 8px;border-top:1px solid #eef0f2">%d</td>'
                     '<td align=right style="padding:5px 8px;border-top:1px solid #eef0f2">%s</td>'
                     '<td align=right style="padding:5px 8px;border-top:1px solid #eef0f2">%s</td>'
                     '<td style="padding:5px 8px;border-top:1px solid #eef0f2;color:#6b7280">%s</td>'
@@ -270,6 +269,7 @@ def build(rows, idx):
                     '<td align=right style="padding:5px 8px;border-top:1px solid #eef0f2">%s</td></tr>' % (
                         '首板' if r['bd'] == 1 else '%d板' % r['bd'], r['name'], r['code'],
                         r['prev_close'], r['open'], color, g,
+                        max(0, round((r['limit'] - r['open']) / 0.01)),
                         ('%.2f' % r['vr_prev']) if r.get('vr_prev') is not None else '—',
                         ('%.2f' % r['vr_5']) if r.get('vr_5') is not None else '—',
                         seq_txt, ('%d' % n_one) if n_one else '—',
@@ -288,6 +288,7 @@ def build(rows, idx):
                     '<tr style="background:#fef3c7"><th align=left style="padding:6px 9px">名称(代码)</th>'
                     '<th align=right style="padding:6px 9px">昨连板</th>'
                     '<th align=right style="padding:6px 9px">竞价涨幅</th>'
+                    '<th align=right style="padding:6px 9px">距板档数</th>'
                     '<th align=right style="padding:6px 9px">开盘</th>'
                     '<th align=right style="padding:6px 9px">涨停价</th>'
                     '<th align=left style="padding:6px 9px">状态</th>'
@@ -299,11 +300,14 @@ def build(rows, idx):
             body.append('<tr><td style="padding:5px 9px;border-top:1px solid #eef0f2"><b>%s(%s)</b></td>'
                         '<td align=right style="padding:5px 9px;border-top:1px solid #eef0f2">%d板</td>'
                         '<td align=right style="padding:5px 9px;border-top:1px solid #eef0f2;color:#c0392b"><b>%+.2f%%</b></td>'
+                        '<td align=right style="padding:5px 9px;border-top:1px solid #eef0f2"><b>%d</b> 档</td>'
                         '<td align=right style="padding:5px 9px;border-top:1px solid #eef0f2">%.2f</td>'
                         '<td align=right style="padding:5px 9px;border-top:1px solid #eef0f2">%.2f</td>'
                         '<td style="padding:5px 9px;border-top:1px solid #eef0f2">%s</td>'
                         '<td style="padding:5px 9px;border-top:1px solid #eef0f2">%s</td></tr>' % (
-                            r['name'], r['code'], r['bd'], r['gapo'], r['open'], r['limit'], state,
+                            r['name'], r['code'], r['bd'], r['gapo'],
+                            max(0, round((r['limit'] - r['open']) / 0.01)),
+                            r['open'], r['limit'], state,
                             '/'.join(r.get('concepts', [])[:3]) or '—'))
         body.append('</table>')
     body.append('</div>')
@@ -328,7 +332,6 @@ def wait_until(hhmmss):
 
 
 def already_sent_today():
-    """三个错峰 job 同时到 9:25，workflow 文件锁有竞态；这里用 send.log 二次校验。"""
     token = os.environ.get('GH_TOKEN')
     if not token:
         return False
