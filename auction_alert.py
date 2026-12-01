@@ -2,15 +2,13 @@
 """
 auction_alert.py —— 集合竞价梯队 + 竞价选股（9:26 一封邮件）
 
-正文：① 指数 8 项  ② 昨日涨停股按「连续板」梯队（同时列出 ths 的「X天Y板」原始口径）
-      ③ 竞价选股（竞价涨幅>=5% + 昨日连板>=2），带昨封成比/昨首封/强度
-
 关键口径：
-  「梯队」列 = 真实连续涨停天数（用 _hist 逐日算）
-  「ths天数板」列 = 同花顺原始字段，如「10天8板」= 10个交易日内8次涨停，不等于连板
-  两列必须一起看，否则会把「10天8板、实际连续5板」误读成8连板
+  「梯队」列 = 真实连续涨停天数（_hist 逐日算）
+  「ths天数板」列 = 同花顺原始字段「10天8板」= 10个交易日内8次涨停，不等于连板
+  两列必须一起看
 
-封单强度：封成比>2% + 10点前封 + 零开板 → 次日连板 54.5%（基线 16.5%，3个月样本）
+去重：原子抢锁（GET 拿 SHA → PUT 带 SHA），三个错峰 job 只有一个 PUT 成功才发信。
+      读 send.log 去重有竞态（11-30/12-01 实测都发了3封），已废弃。
 
 时间：cron 北京 6:00/7:00/8:00 三点错峰，自旋到 9:25:05，9:26 前发出。timeout >= 240 分钟。
 """
@@ -217,7 +215,6 @@ def ths_prev_strength(yday):
 
 
 def strength_tag(fcr, hhmm, opens, *args):
-    """封成比>2% + 10点前封 + 零开板 → 次日连板 54.5%（基线 16.5%）"""
     if fcr is None:
         return ''
     m = 999
@@ -397,22 +394,53 @@ def wait_until(hhmmss):
         time.sleep(5)
 
 
-def already_sent_today():
+def claim_send_lock():
+    """原子抢锁：GET 拿 SHA → PUT 带 SHA 写今天日期。
+    三个错峰 job 同时抢，只有一个 PUT 成功（其余 SHA 冲突 409），成功者才发信。
+    11-30/12-01 实测读 send.log 去重挡不住竞态，必须原子写。"""
     token = os.environ.get('GH_TOKEN')
     if not token:
+        print('无 GH_TOKEN，无法原子抢锁 → 放弃发信（宁可不发也不发三封）', flush=True)
         return False
-    u = ('https://api.github.com/repos/nn20261011-beep/stock-signal-push/contents/'
-         '_push_logs/send.log?ref=main')
+    today = datetime.now(BJ).strftime('%Y%m%d')
+    api = ('https://api.github.com/repos/nn20261011-beep/stock-signal-push/contents/'
+           '_push_logs/auction_alert_lock.txt')
+    hdr = {'User-Agent': UA['User-Agent'], 'Authorization': 'token ' + token,
+           'Accept': 'application/vnd.github+json'}
+    sha = None
     try:
-        req = urllib.request.Request(u, headers={'User-Agent': UA['User-Agent'],
-                                                'Authorization': 'token ' + token})
-        j = json.loads(urllib.request.urlopen(req, timeout=15).read())
-        txt = base64.b64decode(j['content']).decode('utf-8', 'ignore')
-        today = datetime.now(BJ).strftime('%Y-%m-%d')
-        return any(l.startswith(today) and '【竞价梯队' in l and l.rstrip().endswith('| OK')
-                   for l in txt.split('\n'))
+        j = json.loads(urllib.request.urlopen(urllib.request.Request(
+            api + '?ref=main', headers=hdr), timeout=15).read())
+        sha = j.get('sha')
+        old = base64.b64decode(j['content']).decode('utf-8', 'ignore')
+        if today in old:
+            print('锁文件已有今日记录，退出', flush=True)
+            return False
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            print('读锁失败 %s，放弃发信' % e.code, flush=True)
+            return False
     except Exception as e:
-        print('去重检查失败，按未发处理:', e, flush=True)
+        print('读锁异常 %s，放弃发信' % e, flush=True)
+        return False
+
+    payload = json.dumps({
+        'message': 'auction lock ' + today,
+        'content': base64.b64encode((today + ' ' + datetime.now(BJ).strftime('%H:%M:%S') + '\n').encode()).decode(),
+        'sha': sha,
+        'branch': 'main',
+    }).encode()
+    try:
+        req = urllib.request.Request(api, data=payload, headers={**hdr, 'Content-Type': 'application/json'},
+                                     method='PUT')
+        urllib.request.urlopen(req, timeout=20).read()
+        print('抢锁成功，发信', flush=True)
+        return True
+    except urllib.error.HTTPError as e:
+        print('抢锁失败 %s（其他 job 已抢到），退出' % e.code, flush=True)
+        return False
+    except Exception as e:
+        print('抢锁异常 %s，退出' % e, flush=True)
         return False
 
 
@@ -424,8 +452,8 @@ def main():
             print('已过竞价窗口，退出', flush=True)
             return
         wait_until('092505')
-        if already_sent_today():
-            print('今日竞价邮件已发（send.log 有 OK），退出', flush=True)
+        if not claim_send_lock():
+            print('未抢到今日发送锁，退出', flush=True)
             return
 
     K = load_hist()
