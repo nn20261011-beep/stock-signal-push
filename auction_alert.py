@@ -2,15 +2,15 @@
 """
 auction_alert.py —— 集合竞价梯队 + 竞价选股（9:26 一封邮件）
 
-关键口径：
-  「梯队」列 = 真实连续涨停天数（_hist 逐日算）
-  「ths天数板」列 = 同花顺原始字段「10天8板」= 10个交易日内8次涨停，不等于连板
-  两列必须一起看
+去重：workflow 已改单 cron 点（北京6:00），从根上无并发；
+     claim_send_lock() 仅当「锁文件已有今日记录」或「PUT 409/422 冲突」才退出，
+     无 token / 读锁失败 / 抢锁异常 均照发（漏发比多发严重）。
 
-去重：原子抢锁（GET 拿 SHA → PUT 带 SHA），三个错峰 job 只有一个 PUT 成功才发信。
-      读 send.log 去重有竞态（11-30/12-01 实测都发了3封），已废弃。
+口径：
+  「梯队」= 真实连续涨停天数（_hist 逐日算）
+  「ths天数板」= 同花顺原始「10天8板」，不等于连板，两列必须一起看
 
-时间：cron 北京 6:00/7:00/8:00 三点错峰，自旋到 9:25:05，9:26 前发出。timeout >= 240 分钟。
+时间：cron 北京 6:00 单点，自旋到 9:25:05，9:26 前发出。timeout 240 分钟。
 """
 import os, sys, json, gzip, pickle, smtplib, ssl, time, urllib.request, base64
 from decimal import Decimal, ROUND_HALF_UP
@@ -173,7 +173,6 @@ def minute_auction_vols(code):
 
 
 def ths_prev_strength(yday):
-    """昨日：{code: (封成比%, 首封HH:MM, 开板次数, ths天数板原文)}"""
     dt = (yday or '').replace('-', '')
     if not dt:
         return {}
@@ -395,13 +394,12 @@ def wait_until(hhmmss):
 
 
 def claim_send_lock():
-    """原子抢锁：GET 拿 SHA → PUT 带 SHA 写今天日期。
-    三个错峰 job 同时抢，只有一个 PUT 成功（其余 SHA 冲突 409），成功者才发信。
-    11-30/12-01 实测读 send.log 去重挡不住竞态，必须原子写。"""
+    """原子抢锁。只有「锁已有今日记录」或「PUT 409/422」才返回 False。
+    无 token / 读锁失败 / 抢锁异常 一律返回 True 照发（漏发比多发严重，单 cron 点无并发风险）。"""
     token = os.environ.get('GH_TOKEN')
     if not token:
-        print('无 GH_TOKEN，无法原子抢锁 → 放弃发信（宁可不发也不发三封）', flush=True)
-        return False
+        print('无 GH_TOKEN，跳过锁检查，直接发信', flush=True)
+        return True
     today = datetime.now(BJ).strftime('%Y%m%d')
     api = ('https://api.github.com/repos/nn20261011-beep/stock-signal-push/contents/'
            '_push_logs/auction_alert_lock.txt')
@@ -418,11 +416,11 @@ def claim_send_lock():
             return False
     except urllib.error.HTTPError as e:
         if e.code != 404:
-            print('读锁失败 %s，放弃发信' % e.code, flush=True)
-            return False
+            print('读锁失败 %s，跳过锁检查继续发信' % e.code, flush=True)
+            return True
     except Exception as e:
-        print('读锁异常 %s，放弃发信' % e, flush=True)
-        return False
+        print('读锁异常 %s，跳过锁检查继续发信' % e, flush=True)
+        return True
 
     payload = json.dumps({
         'message': 'auction lock ' + today,
@@ -437,11 +435,14 @@ def claim_send_lock():
         print('抢锁成功，发信', flush=True)
         return True
     except urllib.error.HTTPError as e:
-        print('抢锁失败 %s（其他 job 已抢到），退出' % e.code, flush=True)
-        return False
+        if e.code in (409, 422):
+            print('抢锁失败 %s（另一 job 已抢到），退出' % e.code, flush=True)
+            return False
+        print('抢锁失败 %s，继续发信' % e.code, flush=True)
+        return True
     except Exception as e:
-        print('抢锁异常 %s，退出' % e, flush=True)
-        return False
+        print('抢锁异常 %s，继续发信' % e, flush=True)
+        return True
 
 
 def main():
