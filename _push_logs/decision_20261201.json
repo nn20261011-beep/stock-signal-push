@@ -1,12 +1,156 @@
 {
  "day": "2026-12-01",
  "stage": "发酵",
- "action": "不做",
+ "action": "做",
  "reason": "涨停 58 家、赚钱 +0.45%，历史 +0.13~+0.76%",
- "blocks": [
-  "纪律：已连亏 3 笔，今日空仓"
- ],
- "picks": [],
- "max_weight": 0,
- "max_picks": 0
+ "env": {
+  "day": "2026-12-01",
+  "zt_n": 58,
+  "dt_n": 19,
+  "max_bd": 5,
+  "earn": 0.4513239440285939
+ },
+ "blocks": [],
+ "discipline_factor": 1.0,
+ "mode_factor": 1.0,
+ "max_weight": 0.1,
+ "max_picks": 10,
+ "picks": [
+  {
+   "code": "000158",
+   "type": "趋势",
+   "sell": "sl5",
+   "why": "缩量窄幅（振幅0.00% 量比0.23）",
+   "close": 18.48,
+   "buy_price": 18.48,
+   "chg": 10.0,
+   "amp": 0.0,
+   "bd": 4,
+   "theme_zt": 0,
+   "theme_rank": 99,
+   "theme": "",
+   "seg_factor": 1.0,
+   "seg_note": "",
+   "weight": 0.1,
+   "deq": 5.949999809265137,
+   "sizing_reason": "日等权 5.95% → 单票 10%",
+   "doctrine_ok": false,
+   "doctrine_blocks": [
+    "红线1：不属于当日涨停数 TOP3 题材"
+   ]
+  },
+  {
+   "code": "000766",
+   "type": "趋势",
+   "sell": "sl5",
+   "why": "缩量窄幅（振幅0.00% 量比0.22）",
+   "close": 12.72,
+   "buy_price": 12.72,
+   "chg": 10.03,
+   "amp": 0.0,
+   "bd": 3,
+   "theme_zt": 4,
+   "theme_rank": 1,
+   "theme": "gn_cxy",
+   "seg_factor": 1.0,
+   "seg_note": "",
+   "weight": 0.1,
+   "deq": 5.949999809265137,
+   "sizing_reason": "日等权 5.95% → 单票 10%",
+   "doctrine_ok": true,
+   "doctrine_blocks": []
+  },
+  {
+   "code": "600641",
+   "type": "趋势",
+   "sell": "sl5",
+   "why": "缩量窄幅（振幅1.44% 量比0.34）",
+   "close": 33.59,
+   "buy_price": 33.59,
+   "chg": 9.99,
+   "amp": 1.44,
+   "bd": 3,
+   "theme_zt": 1,
+   "theme_rank": 44,
+   "theme": "gn_TOPCon",
+   "seg_factor": 1.0,
+   "seg_note": "",
+   "weight": 0.1,
+   "deq": 5.949999809265137,
+   "sizing_reason": "日等权 5.95% → 单票 10%",
+   "doctrine_ok": false,
+   "doctrine_blocks": [
+    "红线1：不属于当日涨停数 TOP3 题材"
+   ]
+  },
+  {
+   "code": "603373",
+   "type": "趋势",
+   "sell": "sl5",
+   "why": "缩量窄幅（振幅0.00% 量比0.20）",
+   "close": 43.65,
+   "buy_price": 43.65,
+   "chg": 10.01,
+   "amp": 0.0,
+   "bd": 4,
+   "theme_zt": 0,
+   "theme_rank": 99,
+   "theme": "",
+   "seg_factor": 1.0,
+   "seg_note": "",
+   "weight": 0.1,
+   "deq": 5.949999809265137,
+   "sizing_reason": "日等权 5.95% → 单票 10%",
+   "doctrine_ok": false,
+   "doctrine_blocks": [
+    "红线1：不属于当日涨停数 TOP3 题材"
+   ]
+  },
+  {
+   "code": "603608",
+   "type": "趋势",
+   "sell": "sl5",
+   "why": "缩量窄幅（振幅0.00% 量比0.13）",
+   "close": 17.91,
+   "buy_price": 17.91,
+   "chg": 10.01,
+   "amp": 0.0,
+   "bd": 3,
+   "theme_zt": 0,
+   "theme_rank": 99,
+   "theme": "",
+   "seg_factor": 1.0,
+   "seg_note": "",
+   "weight": 0.1,
+   "deq": 5.949999809265137,
+   "sizing_reason": "日等权 5.95% → 单票 10%",
+   "doctrine_ok": false,
+   "doctrine_blocks": [
+    "红线1：不属于当日涨停数 TOP3 题材"
+   ]
+  },
+  {
+   "code": "002197",
+   "type": "龙头",
+   "sell": "rbreak",
+   "why": "5板龙头（最高板）",
+   "close": 9.39,
+   "buy_price": 9.39,
+   "chg": 9.95,
+   "amp": 0.0,
+   "bd": 5,
+   "theme_zt": 3,
+   "theme_rank": 6,
+   "theme": "gn_hwhm",
+   "seg_factor": 1.0,
+   "seg_note": "",
+   "weight": 0.08,
+   "deq": 2.7769999504089355,
+   "sizing_reason": "日等权 2.78% → 单票 8%",
+   "doctrine_ok": false,
+   "doctrine_blocks": [
+    "红线1：不属于当日涨停数 TOP3 题材"
+   ]
+  }
+ ]
 }
