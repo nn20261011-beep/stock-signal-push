@@ -7,7 +7,7 @@ intraday_loop.py —— 一个 job 覆盖整个交易时段（9:30~14:50，320 �
 
 新版：
   - 一次 job 自旋到收盘，每轮判时段；不在盘中就等到 9:30，而不是直接退出
-  - 每轮跑 seal_predict.py + intraday_guard.py，实测一轮约 12 秒
+  - 每轮只跑 seal_predict.py（盘中修正已停），实测一轮约 12 秒
   - 320 分钟 < GitHub 单 job 上限 360 分钟（timeout-minutes: 360）
   - 同票去重由 seal_predict.py 里的 seal_sent_日期.json 负责
 """
@@ -20,7 +20,7 @@ PY = sys.executable
 
 # 交易时段（北京）
 OPEN_HM = 930
-CLOSE_HM = 1450
+CLOSE_HM = int(os.environ.get('INTRADAY_STOP_HM', '1450'))
 LUNCH_A = 1130
 LUNCH_B = 1300
 
@@ -47,10 +47,10 @@ def wait_until_open():
 
 
 def run_round(args, idx):
-    """跑一轮 seal_predict + intraday_guard，返回耗时秒数"""
+    """跑一轮 seal_predict，返回耗时秒数"""
     t0 = time.time()
     print('=== 第 %d 轮 %s ===' % (idx, now_bj().strftime('%H:%M:%S')), flush=True)
-    for script in ('seal_predict.py', 'intraday_guard.py'):
+    for script in ('seal_predict.py',):
         try:
             r = subprocess.run([PY, os.path.join(BASE, script)] + args,
                                cwd=BASE, timeout=180, capture_output=True, text=True)
