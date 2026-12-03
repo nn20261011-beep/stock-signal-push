@@ -207,7 +207,7 @@ jobs:
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
           MAIL_TO: ${{ secrets.MAIL_TO }}
           TZ: Asia/Shanghai
-        run: python intraday_loop.py --force
+        run: INTRADAY_ROUNDS=0 INTRADAY_GAP=0 INTRADAY_STOP_HM=1450 python intraday_loop.py
       - name: 归档下午去重状态
         if: always()
         run: |
