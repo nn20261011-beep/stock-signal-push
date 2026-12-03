@@ -11,13 +11,16 @@ on:
     - cron: '0 22 * * 0-4'
     # 早间模式简报：北京 9:00 = UTC 1:00
     - cron: '0 1 * * 1-5'
-    # 盘中封板预警：北京 8:00 / 9:00 早启动
-    - cron: '0 0 * * 1-5'
+    # 盘中封板预警：北京 06:00 早启动自旋到 9:30 + 09:00 保底错峰
+    # 06:00 是为了抵抗 GitHub 排队延迟（实测 12-03 被拖到 10:02 才第一封）
+    - cron: '0 22 * * 0-4'
     - cron: '0 1 * * 1-5'
+    # 封板下午段：北京 12:00 = UTC 4:00
+    - cron: '0 4 * * 1-5'
   workflow_dispatch:
     inputs:
       job:
-        description: 'evening=晚间清单 / auction=竞价确认 / seal=盘中封板预警 / auction_alert=竞价梯队'
+        description: 'evening=晚间清单 / auction=竞价确认 / seal_am=封板上午段 / seal_pm=封板下午段 / auction_alert=竞价梯队'
         required: false
         default: 'evening'
       dry:
@@ -137,6 +140,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           python auction_alert.py || exit 1
+          python auction_pick.py || echo "竞价选股失败，梯队邮件已发，不阻断"
           git config user.name "signal-bot"
           git config user.email "bot@users.noreply.github.com"
           git add -f _push_logs/auction_alert_lock.txt _push_logs/send.log 2>/dev/null || true
@@ -146,12 +150,12 @@ jobs:
             git push origin main || true
           fi
 
-  seal:
+  seal_am:
     if: |
-      github.event_name == 'workflow_dispatch' && inputs.job == 'seal' ||
-      github.event_name == 'schedule' && contains(fromJSON('["0 0 * * 1-5", "0 1 * * 1-5"]'), github.event.schedule)
+      github.event_name == 'workflow_dispatch' && inputs.job == 'seal_am' ||
+      github.event_name == 'schedule' && contains(fromJSON('["0 22 * * 0-4"]'), github.event.schedule)
     runs-on: ubuntu-latest
-    # 交易时段 320 分钟 < GitHub 单 job 上限 360 分钟
+    # 北京 06:00 启动自旋到 9:30，跑到 12:00 结束（6小时）
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
@@ -170,7 +174,7 @@ jobs:
           ARGS=""
           if [ "${{ inputs.dry }}" = "true" ]; then ARGS="$ARGS --dry"; fi
           if [ "${{ inputs.force }}" = "true" ]; then ARGS="$ARGS --force"; fi
-          INTRADAY_ROUNDS=0 INTRADAY_GAP=0 python intraday_loop.py $ARGS
+          INTRADAY_ROUNDS=0 INTRADAY_GAP=0 INTRADAY_STOP_HM=1200 python intraday_loop.py $ARGS
       - name: 归档盘中去重状态（seal_sent 跨 job 持久）
         if: always()
         run: |
@@ -182,3 +186,33 @@ jobs:
             git pull --rebase origin main || true
             git push origin main || true
           fi
+
+  seal_pm:
+    if: |
+      github.event_name == 'workflow_dispatch' && inputs.job == 'seal_pm' ||
+      github.event_name == 'schedule' && github.event.schedule == '0 4 * * 1-5'
+    runs-on: ubuntu-latest
+    # 北京 12:00 启动，跑到 14:50（3小时）
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+      - run: pip install -q numpy==2.1.3 pandas==2.2.3
+      - name: 盘中封板预警（下午段 12:00-14:50）
+        env:
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          MAIL_TO: ${{ secrets.MAIL_TO }}
+          TZ: Asia/Shanghai
+        run: python intraday_loop.py --force
+      - name: 归档下午去重状态
+        if: always()
+        run: |
+          git pull --rebase origin main || true
+          git config user.name "signal-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add -f _push_logs/seal_sent_*.json _push_logs/send.log 2>/dev/null || true
+          git diff --cached --quiet || (git commit -m "seal pm logs $(date -u +%F)" && git push origin main) || true
