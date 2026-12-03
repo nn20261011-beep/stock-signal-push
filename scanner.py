@@ -384,6 +384,8 @@ def save_sent(sent):
 
 
 def send_mail(subject, html, to_addr):
+    print('[DISABLED 2026-12-03] 精选信号/星级复盘邮件已按用户要求停用：%s' % subject, flush=True)
+    return False
     user = os.environ.get('SMTP_USER', '')
     pw = os.environ.get('SMTP_PASS', '')
     host = os.environ.get('SMTP_HOST', 'smtp.qq.com')
