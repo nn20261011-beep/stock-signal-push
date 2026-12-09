@@ -2,26 +2,23 @@ name: 每日选股信号推送
 
 on:
   schedule:
-    # 冗余触发: 每时段3个点, 任一成功即可, 脚本内去重锁保证不重复发
+    # 冗余原则: 竞价有GitHub原子锁 -> 3点冗余安全
+    # 封板无跨进程锁 -> 每时段1点, 靠非整点+job内多次扫描保证覆盖
     # 全部非整点(规避GitHub官方承认的整点高负载丢弃)
     # 晚间主清单: 北京18/20/22点
     - cron: '7 10 * * 1-5'
     - cron: '13 12 * * 1-5'
     - cron: '19 14 * * 1-5'
-    # 竞价梯队: 北京5:50 / 6:07 / 6:40 三个点, 脚本wait到9:25:05才取数
+    # 竞价梯队: 北京5:50 / 6:07 / 6:40 三个点, 脚本wait到9:25:05, 原子锁去重
     - cron: '50 21 * * 0-4'
     - cron: '7 22 * * 0-4'
     - cron: '40 22 * * 0-4'
     # 模式简报: 北京9:07
     - cron: '7 1 * * 1-5'
-    # 封板上午: 北京6:13 / 6:47 / 7:23 三个点, wait到9:30开扫
+    # 封板上午: 北京6:13 单点, wait到9:30开扫到12:00
     - cron: '13 22 * * 0-4'
-    - cron: '47 22 * * 0-4'
-    - cron: '23 23 * * 0-4'
-    # 封板下午: 北京12:09 / 12:43 / 13:17 三个点
+    # 封板下午: 北京12:09 单点, 扫到14:50
     - cron: '9 4 * * 1-5'
-    - cron: '43 4 * * 1-5'
-    - cron: '17 5 * * 1-5'
   workflow_dispatch:
     inputs:
       job:
@@ -125,7 +122,7 @@ jobs:
       - run: pip install -q numpy==2.1.3 pandas==2.2.3
       - name: 竞价前补齐历史数据
         run: python live_fetch.py
-      - name: 集合竞价梯队（wait到9:25:05取数）
+      - name: 集合竞价梯队（wait到9:25:05取数, 原子锁去重）
         env:
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
@@ -147,7 +144,7 @@ jobs:
   seal_am:
     if: |
       github.event_name == 'workflow_dispatch' && inputs.job == 'seal_am' ||
-      github.event_name == 'schedule' && contains(fromJSON('["13 22 * * 0-4", "47 22 * * 0-4", "23 23 * * 0-4"]'), github.event.schedule)
+      github.event_name == 'schedule' && github.event.schedule == '13 22 * * 0-4'
     runs-on: ubuntu-latest
     timeout-minutes: 360
     steps:
@@ -183,7 +180,7 @@ jobs:
   seal_pm:
     if: |
       github.event_name == 'workflow_dispatch' && inputs.job == 'seal_pm' ||
-      github.event_name == 'schedule' && contains(fromJSON('["9 4 * * 1-5", "43 4 * * 1-5", "17 5 * * 1-5"]'), github.event.schedule)
+      github.event_name == 'schedule' && github.event.schedule == '9 4 * * 1-5'
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
