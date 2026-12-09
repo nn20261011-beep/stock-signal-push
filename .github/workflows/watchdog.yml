@@ -1,0 +1,59 @@
+name: 邮件巡检 watchdog
+
+on:
+  schedule:
+    # 交易时段每30分钟巡检一次(非整点)
+    - cron: '12 1,2,3,4,5,6,7 * * 1-5'   # 北京9:12-15:12
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 检查当天邮件是否漏发并补触发
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TZ: Asia/Shanghai
+        run: |
+          set -e
+          TODAY=$(TZ=Asia/Shanghai date +%Y%m%d)
+          NOW=$(TZ=Asia/Shanghai date +%H%M)
+          echo "巡检 $TODAY $NOW"
+
+          # 读取已归档的发送日志(从仓库)
+          SENT=$(grep -c "$TODAY" _push_logs/send.log 2>/dev/null || echo 0)
+          echo "send.log 今日记录数: $SENT"
+
+          # 竞价检查: 9:30后应有竞价梯队(由auction_alert_lock.txt记录)
+          if [ "$NOW" -ge "0930" ]; then
+            LOCK=$(cat _push_logs/auction_alert_lock.txt 2>/dev/null | grep -c "$TODAY" || echo 0)
+            if [ "$LOCK" -eq 0 ]; then
+              echo "⚠️ 竞价梯队今日未发, 补触发 auction_alert"
+              curl -sS -X POST \
+                -H "Authorization: token $GH_TOKEN" \
+                -H "Accept: application/vnd.github+json" \
+                https://api.github.com/repos/nn20261011-beep/stock-signal-push/actions/workflows/daily.yml/dispatches \
+                -d '{"ref":"main","inputs":{"job":"auction_alert","dry":"false","force":"true"}}' || true
+            else
+              echo "✓ 竞价梯队已发"
+            fi
+          fi
+
+          # 封板检查: 盘中时段应有 seal_sent 文件
+          if [ "$NOW" -ge "0940" ] && [ "$NOW" -le "1430" ]; then
+            if [ ! -f "_push_logs/seal_sent_$TODAY.json" ]; then
+              echo "⚠️ 封板预警今日无任何推送, 补触发 seal_am"
+              curl -sS -X POST \
+                -H "Authorization: token $GH_TOKEN" \
+                -H "Accept: application/vnd.github+json" \
+                https://api.github.com/repos/nn20261011-beep/stock-signal-push/actions/workflows/daily.yml/dispatches \
+                -d '{"ref":"main","inputs":{"job":"seal_am","dry":"false","force":"true"}}' || true
+            else
+              echo "✓ 封板预警已推送: $(cat _push_logs/seal_sent_$TODAY.json | tr -d '\n')"
+            fi
+          fi
