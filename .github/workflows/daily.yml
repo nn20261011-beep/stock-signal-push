@@ -53,7 +53,7 @@ jobs:
         run: python live_fetch.py
       - name: 成交回填（历史推送盈亏写回纪律状态）
         run: python fill_trades.py --sell-mode=hold
-      - name: 复盘昨日推送
+      - name: 复盘昨日推送（真实涨跌核对）
         run: python daily_review.py
       - name: 对话红线机检（未通过则不推送）
         run: python redline_check.py --cloud
