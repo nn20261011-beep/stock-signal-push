@@ -1,0 +1,13 @@
+name: cron probe2
+
+on:
+  schedule:
+    - cron: '15 8 * * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "TRIGGERED UTC=$(date -u +%Y-%m-%dT%H:%M:%SZ) BJ=$(TZ=Asia/Shanghai date +%Y-%m-%dT%H:%M:%S)"
