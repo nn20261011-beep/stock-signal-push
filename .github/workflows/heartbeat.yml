@@ -2,7 +2,7 @@ name: schedule heartbeat probe
 
 on:
   schedule:
-    - cron: '35 10 * * 1-5'
+    - cron: '14 3 * * *'
   workflow_dispatch:
 
 jobs:
