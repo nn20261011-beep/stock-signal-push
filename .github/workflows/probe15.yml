@@ -1,0 +1,18 @@
+name: non-peak cron probe
+
+on:
+  schedule:
+    - cron: '26 7 * * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 记录触发时间
+        env:
+          CRON: ${{ github.event.schedule }}
+        run: |
+          echo "CRON=$CRON"
+          echo "UTC_NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "BJ_NOW=$(TZ=Asia/Shanghai date +%Y-%m-%dT%H:%M:%S)"
