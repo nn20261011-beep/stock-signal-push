@@ -2,23 +2,21 @@ name: 每日选股信号推送
 
 on:
   schedule:
-    # 冗余原则: 竞价有GitHub原子锁 -> 3点冗余安全
-    # 封板无跨进程锁 -> 每时段1点, 靠非整点+job内多次扫描保证覆盖
-    # 全部非整点(规避GitHub官方承认的整点高负载丢弃)
-    # 晚间主清单: 北京18/20/22点
-    - cron: '7 10 * * 1-5'
-    - cron: '13 12 * * 1-5'
-    - cron: '19 14 * * 1-5'
-    # 竞价梯队: 北京5:50 / 6:07 / 6:40 三个点, 脚本wait到9:25:05, 原子锁去重
-    - cron: '50 21 * * 0-4'
-    - cron: '7 22 * * 0-4'
-    - cron: '40 22 * * 0-4'
-    # 模式简报: 北京9:07
-    - cron: '7 1 * * 1-5'
-    # 封板上午: 北京6:13 单点, wait到9:30开扫到12:00
-    - cron: '13 22 * * 0-4'
-    # 封板下午: 北京12:09 单点, 扫到14:50
-    - cron: '9 4 * * 1-5'
+    # 晚间主清单（次日开盘买）：3 个错峰点
+    - cron: '0 10 * * 1-5'
+    - cron: '0 12 * * 1-5'
+    - cron: '0 14 * * 1-5'
+    # 竞价梯队：北京 06:00 单点（UTC 22:00 前一日）
+    # 单点启动 = 从根上消除多 job 并发重复发信；timeout 240 分钟足够自旋到 9:25
+    - cron: '0 22 * * 0-4'
+    # 早间模式简报：北京 9:00 = UTC 1:00
+    - cron: '0 1 * * 1-5'
+    # 盘中封板预警：北京 06:00 早启动自旋到 9:30 + 09:00 保底错峰
+    # 06:00 是为了抵抗 GitHub 排队延迟（实测 12-03 被拖到 10:02 才第一封）
+    - cron: '0 22 * * 0-4'
+    - cron: '0 1 * * 1-5'
+    # 封板下午段：北京 12:00 = UTC 4:00
+    - cron: '0 4 * * 1-5'
   workflow_dispatch:
     inputs:
       job:
@@ -41,7 +39,7 @@ jobs:
   evening:
     if: |
       github.event_name == 'workflow_dispatch' && inputs.job == 'evening' ||
-      github.event_name == 'schedule' && contains(fromJSON('["7 10 * * 1-5", "13 12 * * 1-5", "19 14 * * 1-5"]'), github.event.schedule)
+      github.event_name == 'schedule' && contains(fromJSON('["0 10 * * 1-5", "0 12 * * 1-5", "0 14 * * 1-5"]'), github.event.schedule)
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -53,13 +51,13 @@ jobs:
       - run: pip install -q numpy==2.1.3 pandas==2.2.3
       - name: 抓当日行情增量
         run: python live_fetch.py
-      - name: 成交回填
+      - name: 成交回填（历史推送盈亏写回纪律状态）
         run: python fill_trades.py --sell-mode=hold
       - name: 复盘昨日推送
         run: python daily_review.py
-      - name: 对话红线机检
+      - name: 对话红线机检（未通过则不推送）
         run: python redline_check.py --cloud
-      - name: 七层决策
+      - name: 七层决策（system_v4）
         env:
           DRY_RUN: ${{ inputs.dry }}
         run: |
@@ -76,6 +74,17 @@ jobs:
           ARGS=""
           if [ "$DRY_RUN" = "true" ]; then ARGS="--dry"; fi
           python notify_v4.py $ARGS
+      - name: 生成并发送选股信号（战法池 v3 · 仅 v4 失败时兜底）
+        if: failure()
+        env:
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          MAIL_TO: ${{ secrets.MAIL_TO }}
+        run: |
+          ARGS=""
+          if [ "${{ inputs.dry }}" = "true" ]; then ARGS="$ARGS --dry"; fi
+          if [ "${{ inputs.force }}" = "true" ]; then ARGS="$ARGS --force"; fi
+          python push_v3.py $ARGS
       - name: 归档
         run: |
           git config user.name "signal-bot"
@@ -90,7 +99,7 @@ jobs:
   auction:
     if: |
       github.event_name == 'workflow_dispatch' && inputs.job == 'auction' ||
-      github.event_name == 'schedule' && github.event.schedule == '7 1 * * 1-5'
+      github.event_name == 'schedule' && github.event.schedule == '0 1 * * 1-5'
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
@@ -99,30 +108,30 @@ jobs:
         with:
           python-version: '3.11'
           cache: 'pip'
-      - name: 竞价时段模式简报
+      - name: 竞价时段模式简报（个股推送已停）
         env:
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
           MAIL_TO: ${{ secrets.MAIL_TO }}
           GH_TOKEN: ${{ github.token }}
           TZ: Asia/Shanghai
-        run: python mode_brief.py || true
+        run: |
+          echo "个股竞价推送已停用（等模式体系建成）"
+          python mode_brief.py || true
 
   auction_alert:
     if: |
       github.event_name == 'workflow_dispatch' && inputs.job == 'auction_alert' ||
-      github.event_name == 'schedule' && contains(fromJSON('["50 21 * * 0-4", "7 22 * * 0-4", "40 22 * * 0-4"]'), github.event.schedule)
+      github.event_name == 'schedule' && github.event.schedule == '0 22 * * 0-4'
     runs-on: ubuntu-latest
+    # 6:00 启动后需自旋 3.5 小时到 9:25；10 分钟会在 9:26 前被杀（11-27 实测）
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: pip install -q numpy==2.1.3 pandas==2.2.3
-      - name: 竞价前补齐历史数据
-        run: python live_fetch.py
-      - name: 集合竞价梯队（wait到9:25:05取数, 原子锁去重）
+      - name: 集合竞价梯队（9:25:05 取数，9:26 推送）
         env:
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
@@ -131,7 +140,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           python auction_alert.py || exit 1
-          python auction_pick.py || echo "竞价选股失败，梯队已发"
+          python auction_pick.py || echo "竞价选股失败，梯队邮件已发，不阻断"
           git config user.name "signal-bot"
           git config user.email "bot@users.noreply.github.com"
           git add -f _push_logs/auction_alert_lock.txt _push_logs/send.log 2>/dev/null || true
@@ -144,8 +153,9 @@ jobs:
   seal_am:
     if: |
       github.event_name == 'workflow_dispatch' && inputs.job == 'seal_am' ||
-      github.event_name == 'schedule' && github.event.schedule == '13 22 * * 0-4'
+      github.event_name == 'schedule' && contains(fromJSON('["0 22 * * 0-4"]'), github.event.schedule)
     runs-on: ubuntu-latest
+    # 北京 06:00 启动自旋到 9:30，跑到 12:00 结束（6小时）
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
@@ -154,7 +164,7 @@ jobs:
           python-version: '3.11'
           cache: 'pip'
       - run: pip install -q numpy==2.1.3 pandas==2.2.3
-      - name: 盘中封板预警上午段
+      - name: 盘中封板预警
         env:
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
@@ -165,12 +175,12 @@ jobs:
           if [ "${{ inputs.dry }}" = "true" ]; then ARGS="$ARGS --dry"; fi
           if [ "${{ inputs.force }}" = "true" ]; then ARGS="$ARGS --force"; fi
           INTRADAY_ROUNDS=0 INTRADAY_GAP=0 INTRADAY_STOP_HM=1200 python intraday_loop.py $ARGS
-      - name: 归档盘中去重状态
+      - name: 归档盘中去重状态（seal_sent 跨 job 持久）
         if: always()
         run: |
           git config user.name "signal-bot"
           git config user.email "bot@users.noreply.github.com"
-          git add -f _push_logs/seal_sent_*.json _push_logs/send.log 2>/dev/null || true
+          git add -f _push_logs/seal_sent_*.json _push_logs/seal_count_*.txt _push_logs/send.log 2>/dev/null || true
           if git diff --cached --quiet; then echo "无新增"; else
             git commit -m "seal logs $(date -u +%F-%H%M)" || true
             git pull --rebase origin main || true
@@ -180,8 +190,9 @@ jobs:
   seal_pm:
     if: |
       github.event_name == 'workflow_dispatch' && inputs.job == 'seal_pm' ||
-      github.event_name == 'schedule' && github.event.schedule == '9 4 * * 1-5'
+      github.event_name == 'schedule' && github.event.schedule == '0 4 * * 1-5'
     runs-on: ubuntu-latest
+    # 北京 12:00 启动，跑到 14:50（3小时）
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
@@ -190,7 +201,7 @@ jobs:
           python-version: '3.11'
           cache: 'pip'
       - run: pip install -q numpy==2.1.3 pandas==2.2.3
-      - name: 盘中封板预警下午段
+      - name: 盘中封板预警（下午段 12:00-14:50）
         env:
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
