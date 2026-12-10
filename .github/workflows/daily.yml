@@ -15,8 +15,6 @@ on:
     - cron: '17 22 * * 0-4'
     # 封板下午段：北京 12:11 = UTC 4:11
     - cron: '11 4 * * 1-5'
-    # 临时探针 北京16:25 = UTC8:25
-    - cron: '25 8 * * *'
   workflow_dispatch:
     inputs:
       job:
@@ -36,12 +34,6 @@ permissions:
   contents: write
 
 jobs:
-  probe:
-    if: github.event_name == 'schedule' && github.event.schedule == '25 8 * * *'
-    runs-on: ubuntu-latest
-    steps:
-      - run: echo "PROBE TRIGGERED UTC=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-
   evening:
     if: |
       github.event_name == 'workflow_dispatch' && inputs.job == 'evening' ||
