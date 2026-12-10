@@ -2,21 +2,19 @@ name: 每日选股信号推送
 
 on:
   schedule:
-    # 晚间主清单（次日开盘买）：3 个错峰点
-    - cron: '0 10 * * 1-5'
-    - cron: '0 12 * * 1-5'
-    - cron: '0 14 * * 1-5'
-    # 竞价梯队：北京 06:00 单点（UTC 22:00 前一日）
-    # 单点启动 = 从根上消除多 job 并发重复发信；timeout 240 分钟足够自旋到 9:25
-    - cron: '0 22 * * 0-4'
-    # 早间模式简报：北京 9:00 = UTC 1:00
-    - cron: '0 1 * * 1-5'
-    # 盘中封板预警：北京 06:00 早启动自旋到 9:30 + 09:00 保底错峰
-    # 06:00 是为了抵抗 GitHub 排队延迟（实测 12-03 被拖到 10:02 才第一封）
-    - cron: '0 22 * * 0-4'
-    - cron: '0 1 * * 1-5'
-    # 封板下午段：北京 12:00 = UTC 4:00
-    - cron: '0 4 * * 1-5'
+    # 按GitHub官方文档: 整点是高负载时段, 任务会延迟甚至丢弃。改用非整点分钟
+    # 晚间主清单（次日开盘买）：3 个错峰点（北京18:17 / 20:23 / 22:19）
+    - cron: '17 10 * * 1-5'
+    - cron: '23 12 * * 1-5'
+    - cron: '19 14 * * 1-5'
+    # 竞价梯队：北京 06:11 单点（UTC 22:11 前一日）
+    - cron: '11 22 * * 0-4'
+    # 早间模式简报：北京 9:13 = UTC 1:13
+    - cron: '13 1 * * 1-5'
+    # 盘中封板预警上午段：北京 06:17 早启动自旋到 9:30
+    - cron: '17 22 * * 0-4'
+    # 封板下午段：北京 12:11 = UTC 4:11
+    - cron: '11 4 * * 1-5'
   workflow_dispatch:
     inputs:
       job:
@@ -39,7 +37,7 @@ jobs:
   evening:
     if: |
       github.event_name == 'workflow_dispatch' && inputs.job == 'evening' ||
-      github.event_name == 'schedule' && contains(fromJSON('["0 10 * * 1-5", "0 12 * * 1-5", "0 14 * * 1-5"]'), github.event.schedule)
+      github.event_name == 'schedule' && contains(fromJSON('["17 10 * * 1-5", "23 12 * * 1-5", "19 14 * * 1-5"]'), github.event.schedule)
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -99,7 +97,7 @@ jobs:
   auction:
     if: |
       github.event_name == 'workflow_dispatch' && inputs.job == 'auction' ||
-      github.event_name == 'schedule' && github.event.schedule == '0 1 * * 1-5'
+      github.event_name == 'schedule' && github.event.schedule == '13 1 * * 1-5'
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
@@ -122,9 +120,9 @@ jobs:
   auction_alert:
     if: |
       github.event_name == 'workflow_dispatch' && inputs.job == 'auction_alert' ||
-      github.event_name == 'schedule' && github.event.schedule == '0 22 * * 0-4'
+      github.event_name == 'schedule' && github.event.schedule == '11 22 * * 0-4'
     runs-on: ubuntu-latest
-    # 6:00 启动后需自旋 3.5 小时到 9:25；10 分钟会在 9:26 前被杀（11-27 实测）
+    # 北京 06:11 启动自旋到 9:25
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
@@ -153,9 +151,9 @@ jobs:
   seal_am:
     if: |
       github.event_name == 'workflow_dispatch' && inputs.job == 'seal_am' ||
-      github.event_name == 'schedule' && contains(fromJSON('["0 22 * * 0-4"]'), github.event.schedule)
+      github.event_name == 'schedule' && github.event.schedule == '17 22 * * 0-4'
     runs-on: ubuntu-latest
-    # 北京 06:00 启动自旋到 9:30，跑到 12:00 结束（6小时）
+    # 北京 06:17 启动自旋到 9:30，跑到 12:00
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
@@ -175,7 +173,7 @@ jobs:
           if [ "${{ inputs.dry }}" = "true" ]; then ARGS="$ARGS --dry"; fi
           if [ "${{ inputs.force }}" = "true" ]; then ARGS="$ARGS --force"; fi
           INTRADAY_ROUNDS=0 INTRADAY_GAP=0 INTRADAY_STOP_HM=1200 python intraday_loop.py $ARGS
-      - name: 归档盘中去重状态（seal_sent 跨 job 持久）
+      - name: 归档盘中去重状态
         if: always()
         run: |
           git config user.name "signal-bot"
@@ -190,9 +188,9 @@ jobs:
   seal_pm:
     if: |
       github.event_name == 'workflow_dispatch' && inputs.job == 'seal_pm' ||
-      github.event_name == 'schedule' && github.event.schedule == '0 4 * * 1-5'
+      github.event_name == 'schedule' && github.event.schedule == '11 4 * * 1-5'
     runs-on: ubuntu-latest
-    # 北京 12:00 启动，跑到 14:50（3小时）
+    # 北京 12:11 启动，跑到 14:50
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
@@ -201,7 +199,7 @@ jobs:
           python-version: '3.11'
           cache: 'pip'
       - run: pip install -q numpy==2.1.3 pandas==2.2.3
-      - name: 盘中封板预警（下午段 12:00-14:50）
+      - name: 盘中封板预警（下午段）
         env:
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
