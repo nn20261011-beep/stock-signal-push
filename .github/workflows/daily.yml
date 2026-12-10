@@ -15,6 +15,8 @@ on:
     - cron: '17 22 * * 0-4'
     # 封板下午段：北京 12:11 = UTC 4:11
     - cron: '11 4 * * 1-5'
+    # 临时探针 北京16:25 = UTC8:25
+    - cron: '25 8 * * *'
   workflow_dispatch:
     inputs:
       job:
@@ -34,6 +36,12 @@ permissions:
   contents: write
 
 jobs:
+  probe:
+    if: github.event_name == 'schedule' && github.event.schedule == '25 8 * * *'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "PROBE TRIGGERED UTC=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
   evening:
     if: |
       github.event_name == 'workflow_dispatch' && inputs.job == 'evening' ||
@@ -122,7 +130,6 @@ jobs:
       github.event_name == 'workflow_dispatch' && inputs.job == 'auction_alert' ||
       github.event_name == 'schedule' && github.event.schedule == '11 22 * * 0-4'
     runs-on: ubuntu-latest
-    # 北京 06:11 启动自旋到 9:25
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
@@ -153,7 +160,6 @@ jobs:
       github.event_name == 'workflow_dispatch' && inputs.job == 'seal_am' ||
       github.event_name == 'schedule' && github.event.schedule == '17 22 * * 0-4'
     runs-on: ubuntu-latest
-    # 北京 06:17 启动自旋到 9:30，跑到 12:00
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
@@ -190,7 +196,6 @@ jobs:
       github.event_name == 'workflow_dispatch' && inputs.job == 'seal_pm' ||
       github.event_name == 'schedule' && github.event.schedule == '11 4 * * 1-5'
     runs-on: ubuntu-latest
-    # 北京 12:11 启动，跑到 14:50
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
