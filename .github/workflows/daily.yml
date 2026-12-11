@@ -2,18 +2,15 @@ name: 每日选股信号推送
 
 on:
   schedule:
-    # 按GitHub官方文档: 整点是高负载时段, 任务会延迟甚至丢弃。改用非整点分钟
-    # 晚间主清单（次日开盘买）：3 个错峰点（北京18:17 / 20:23 / 22:19）
+    # 触发点只决定"什么时候尝试"，不决定"发什么"。
+    # job 的 if 不再精确匹配 cron 字符串（GitHub 调度器缓存/延迟会让匹配失败，导致 job 被 skip）。
+    # 实际发什么由脚本内部的时间闸门与原子锁决定，多点触发只会重复空转，不会重复发信。
     - cron: '17 10 * * 1-5'
     - cron: '23 12 * * 1-5'
     - cron: '19 14 * * 1-5'
-    # 竞价梯队：北京 06:11 单点（UTC 22:11 前一日）
     - cron: '11 22 * * 0-4'
-    # 早间模式简报：北京 9:13 = UTC 1:13
     - cron: '13 1 * * 1-5'
-    # 盘中封板预警上午段：北京 06:17 早启动自旋到 9:30
     - cron: '17 22 * * 0-4'
-    # 封板下午段：北京 12:11 = UTC 4:11
     - cron: '11 4 * * 1-5'
   workflow_dispatch:
     inputs:
@@ -37,25 +34,43 @@ jobs:
   evening:
     if: |
       github.event_name == 'workflow_dispatch' && inputs.job == 'evening' ||
-      github.event_name == 'schedule' && contains(fromJSON('["17 10 * * 1-5", "23 12 * * 1-5", "19 14 * * 1-5"]'), github.event.schedule)
+      github.event_name == 'schedule'
+    concurrency:
+      group: evening
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
+      - name: 时间窗口闸门（仅晚间 17-23 点执行）
+        id: gate
+        run: |
+          H=$(TZ=Asia/Shanghai date +%H)
+          echo "当前北京小时=$H"
+          if [ "$H" -ge 17 ] && [ "$H" -le 23 ]; then echo "run=true" >> $GITHUB_OUTPUT; else echo "run=false" >> $GITHUB_OUTPUT; fi
       - uses: actions/checkout@v4
+        if: steps.gate.outputs.run == 'true'
       - uses: actions/setup-python@v5
+        if: steps.gate.outputs.run == 'true'
         with:
           python-version: '3.11'
           cache: 'pip'
-      - run: pip install -q numpy==2.1.3 pandas==2.2.3
+      - name: 安装依赖
+        if: steps.gate.outputs.run == 'true'
+        run: pip install -q numpy==2.1.3 pandas==2.2.3
       - name: 抓当日行情增量
+        if: steps.gate.outputs.run == 'true'
         run: python live_fetch.py
-      - name: 成交回填（历史推送盈亏写回纪律状态）
+      - name: 成交回填
+        if: steps.gate.outputs.run == 'true'
         run: python fill_trades.py --sell-mode=hold
-      - name: 复盘昨日推送（真实涨跌核对）
+      - name: 复盘昨日推送
+        if: steps.gate.outputs.run == 'true'
         run: python daily_review.py
-      - name: 对话红线机检（未通过则不推送）
+      - name: 对话红线机检
+        if: steps.gate.outputs.run == 'true'
         run: python redline_check.py --cloud
-      - name: 七层决策（system_v4）
+      - name: 七层决策
+        if: steps.gate.outputs.run == 'true'
         env:
           DRY_RUN: ${{ inputs.dry }}
         run: |
@@ -63,6 +78,7 @@ jobs:
           if [ "$DRY_RUN" = "true" ]; then ARGS="--dry"; fi
           python system_v4.py $ARGS
       - name: 发送 v4 决策邮件
+        if: steps.gate.outputs.run == 'true'
         env:
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
@@ -72,18 +88,8 @@ jobs:
           ARGS=""
           if [ "$DRY_RUN" = "true" ]; then ARGS="--dry"; fi
           python notify_v4.py $ARGS
-      - name: 生成并发送选股信号（战法池 v3 · 仅 v4 失败时兜底）
-        if: failure()
-        env:
-          SMTP_USER: ${{ secrets.SMTP_USER }}
-          SMTP_PASS: ${{ secrets.SMTP_PASS }}
-          MAIL_TO: ${{ secrets.MAIL_TO }}
-        run: |
-          ARGS=""
-          if [ "${{ inputs.dry }}" = "true" ]; then ARGS="$ARGS --dry"; fi
-          if [ "${{ inputs.force }}" = "true" ]; then ARGS="$ARGS --force"; fi
-          python push_v3.py $ARGS
       - name: 归档
+        if: steps.gate.outputs.run == 'true'
         run: |
           git config user.name "signal-bot"
           git config user.email "bot@users.noreply.github.com"
@@ -96,8 +102,7 @@ jobs:
 
   auction:
     if: |
-      github.event_name == 'workflow_dispatch' && inputs.job == 'auction' ||
-      github.event_name == 'schedule' && github.event.schedule == '13 1 * * 1-5'
+      github.event_name == 'workflow_dispatch' && inputs.job == 'auction'
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
@@ -106,29 +111,44 @@ jobs:
         with:
           python-version: '3.11'
           cache: 'pip'
-      - name: 竞价时段模式简报（个股推送已停）
+      - name: 竞价时段模式简报
         env:
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
           MAIL_TO: ${{ secrets.MAIL_TO }}
           GH_TOKEN: ${{ github.token }}
           TZ: Asia/Shanghai
-        run: |
-          echo "个股竞价推送已停用（等模式体系建成）"
-          python mode_brief.py || true
+        run: python mode_brief.py || true
 
   auction_alert:
     if: |
       github.event_name == 'workflow_dispatch' && inputs.job == 'auction_alert' ||
-      github.event_name == 'schedule' && github.event.schedule == '11 22 * * 0-4'
+      github.event_name == 'schedule'
+    concurrency:
+      group: auction_alert
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 240
     steps:
+      - name: 时间窗口闸门（仅 05:00-09:30 执行）
+        id: gate
+        run: |
+          HM=$(TZ=Asia/Shanghai date +%H%M)
+          echo "当前北京=$HM"
+          if [ "$HM" -ge 0500 ] && [ "$HM" -le 0930 ]; then echo "run=true" >> $GITHUB_OUTPUT; else echo "run=false" >> $GITHUB_OUTPUT; fi
       - uses: actions/checkout@v4
+        if: steps.gate.outputs.run == 'true'
       - uses: actions/setup-python@v5
+        if: steps.gate.outputs.run == 'true'
         with:
           python-version: '3.11'
-      - name: 集合竞价梯队（9:25:05 取数，9:26 推送）
+      - run: pip install -q numpy==2.1.3 pandas==2.2.3
+        if: steps.gate.outputs.run == 'true'
+      - name: 竞价前补齐历史数据
+        if: steps.gate.outputs.run == 'true'
+        run: python live_fetch.py
+      - name: 集合竞价梯队（wait 到 9:25:05 取数，原子锁去重）
+        if: steps.gate.outputs.run == 'true'
         env:
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
@@ -137,7 +157,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           python auction_alert.py || exit 1
-          python auction_pick.py || echo "竞价选股失败，梯队邮件已发，不阻断"
+          python auction_pick.py || echo "竞价选股失败，梯队已发，不阻断"
           git config user.name "signal-bot"
           git config user.email "bot@users.noreply.github.com"
           git add -f _push_logs/auction_alert_lock.txt _push_logs/send.log 2>/dev/null || true
@@ -150,17 +170,31 @@ jobs:
   seal_am:
     if: |
       github.event_name == 'workflow_dispatch' && inputs.job == 'seal_am' ||
-      github.event_name == 'schedule' && github.event.schedule == '17 22 * * 0-4'
+      github.event_name == 'schedule'
+    concurrency:
+      group: seal
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 360
     steps:
+      - name: 时间窗口闸门（仅 05:00-12:00 执行）
+        id: gate
+        run: |
+          HM=$(TZ=Asia/Shanghai date +%H%M)
+          echo "当前北京=$HM"
+          if [ "$HM" -ge 0500 ] && [ "$HM" -le 1200 ]; then echo "run=true" >> $GITHUB_OUTPUT; else echo "run=false" >> $GITHUB_OUTPUT; fi
       - uses: actions/checkout@v4
+        if: steps.gate.outputs.run == 'true'
       - uses: actions/setup-python@v5
+        if: steps.gate.outputs.run == 'true'
         with:
           python-version: '3.11'
           cache: 'pip'
-      - run: pip install -q numpy==2.1.3 pandas==2.2.3
+      - namespace: 安装依赖
+        if: steps.gate.outputs.run == 'true'
+        run: pip install -q numpy==2.1.3 pandas==2.2.3
       - name: 盘中封板预警
+        if: steps.gate.outputs.run == 'true'
         env:
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
@@ -172,7 +206,7 @@ jobs:
           if [ "${{ inputs.force }}" = "true" ]; then ARGS="$ARGS --force"; fi
           INTRADAY_ROUNDS=0 INTRADAY_GAP=0 INTRADAY_STOP_HM=1200 python intraday_loop.py $ARGS
       - name: 归档盘中去重状态
-        if: always()
+        if: always() && steps.gate.outputs.run == 'true'
         run: |
           git config user.name "signal-bot"
           git config user.email "bot@users.noreply.github.com"
@@ -186,17 +220,31 @@ jobs:
   seal_pm:
     if: |
       github.event_name == 'workflow_dispatch' && inputs.job == 'seal_pm' ||
-      github.event_name == 'schedule' && github.event.schedule == '11 4 * * 1-5'
+      github.event_name == 'schedule'
+    concurrency:
+      group: seal
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
+      - name: 时间窗口闸门（仅 12:00-15:30 执行）
+        id: gate
+        run: |
+          HM=$(TZ=Asia/Shanghai date +%H%M)
+          echo "当前北京=$HM"
+          if [ "$HM" -ge 1200 ] && [ "$HM" -le 1530 ]; then echo "run=true" >> $GITHUB_OUTPUT; else echo "run=false" >> $GITHUB_OUTPUT; fi
       - uses: actions/checkout@v4
+        if: steps.gate.outputs.run == 'true'
       - uses: actions/setup-python@v5
+        if: steps.gate.outputs.run == 'true'
         with:
           python-version: '3.11'
           cache: 'pip'
-      - run: pip install -q numpy==2.1.3 pandas==2.2.3
+      - name: 安装依赖
+        if: steps.gate.outputs.run == 'true'
+        run: pip install -q numpy==2.1.3 pandas==2.2.3
       - name: 盘中封板预警（下午段）
+        if: steps.gate.outputs.run == 'true'
         env:
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
@@ -204,7 +252,7 @@ jobs:
           TZ: Asia/Shanghai
         run: INTRADAY_ROUNDS=0 INTRADAY_GAP=0 INTRADAY_STOP_HM=1450 python intraday_loop.py
       - name: 归档下午去重状态
-        if: always()
+        if: always() && steps.gate.outputs.run == 'true'
         run: |
           git pull --rebase origin main || true
           git config user.name "signal-bot"
