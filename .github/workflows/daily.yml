@@ -2,16 +2,28 @@ name: 每日选股信号推送
 
 on:
   schedule:
-    # 触发点只决定"什么时候尝试"，不决定"发什么"。
-    # job 的 if 不再精确匹配 cron 字符串（GitHub 调度器缓存/延迟会让匹配失败，导致 job 被 skip）。
-    # 实际发什么由脚本内部的时间闸门与原子锁决定，多点触发只会重复空转，不会重复发信。
+    # 设计原则：
+    # 1. 触发点只决定"什么时候尝试"，发什么由脚本内时间闸门+原子锁决定，多触发不会重复发信。
+    # 2. 竞价/封板触发点尽量提前，对冲 GitHub schedule 延迟（实测延迟 1-9 小时不等）。
+    #    脚本 wait_until('092505') 会自旋等到 9:25 才取数发信，早启动不影响内容。
+    # 3. job 的 if 不再精确匹配 cron 字符串（调度器缓存导致匹配失败、job 被误 skip）。
+
+    # 竞价梯队：北京 04:07 / 05:07 / 06:07 三点（容忍 5 小时延迟）
+    - cron: '7 20 * * 0-4'
+    - cron: '7 21 * * 0-4'
+    - cron: '7 22 * * 0-4'
+    # 封板上午：北京 06:17 / 07:17（跑到 12:00，受 6 小时 job 上限约束不能更早）
+    - cron: '17 22 * * 0-4'
+    - cron: '17 23 * * 0-4'
+    # 模式简报：北京 09:13
+    - cron: '13 1 * * 1-5'
+    # 封板下午：北京 12:11 / 13:11
+    - cron: '11 4 * * 1-5'
+    - cron: '11 5 * * 1-5'
+    # 晚间清单：北京 18:17 / 20:23 / 22:19
     - cron: '17 10 * * 1-5'
     - cron: '23 12 * * 1-5'
     - cron: '19 14 * * 1-5'
-    - cron: '11 22 * * 0-4'
-    - cron: '13 1 * * 1-5'
-    - cron: '17 22 * * 0-4'
-    - cron: '11 4 * * 1-5'
   workflow_dispatch:
     inputs:
       job:
@@ -41,12 +53,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - name: 时间窗口闸门（仅晚间 17-23 点执行）
+      - name: 时间窗口闸门（仅 17-23 点）
         id: gate
         run: |
           H=$(TZ=Asia/Shanghai date +%H)
           echo "当前北京小时=$H"
-          if [ "$H" -ge 17 ] && [ "$H" -le 23 ]; then echo "run=true" >> $GITHUB_OUTPUT; else echo "run=false" >> $GITHUB_OUTPUT; fi
+          if [ "$H" -ge "17" ] && [ "$H" -le "23" ]; then echo "run=true" >> $GITHUB_OUTPUT; else echo "run=false" >> $GITHUB_OUTPUT; fi
       - uses: actions/checkout@v4
         if: steps.gate.outputs.run == 'true'
       - uses: actions/setup-python@v5
@@ -102,16 +114,26 @@ jobs:
 
   auction:
     if: |
-      github.event_name == 'workflow_dispatch' && inputs.job == 'auction'
+      github.event_name == 'workflow_dispatch' && inputs.job == 'auction' ||
+      github.event_name == 'schedule'
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 30
     steps:
+      - name: 时间窗口闸门（仅 08:00-11:00）
+        id: gate
+        run: |
+          HM=$(TZ=Asia/Shanghai date +%H%M)
+          echo "当前北京=$HM"
+          if [ "$HM" -ge "0800" ] && [ "$HM" -le "1100" ]; then echo "run=true" >> $GITHUB_OUTPUT; else echo "run=false" >> $GITHUB_OUTPUT; fi
       - uses: actions/checkout@v4
+        if: steps.gate.outputs.run == 'true'
       - uses: actions/setup-python@v5
+        if: steps.gate.outputs.run == 'true'
         with:
           python-version: '3.11'
           cache: 'pip'
       - name: 竞价时段模式简报
+        if: steps.gate.outputs.run == 'true'
         env:
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
@@ -128,14 +150,14 @@ jobs:
       group: auction_alert
       cancel-in-progress: false
     runs-on: ubuntu-latest
-    timeout-minutes: 240
+    timeout-minutes: 360
     steps:
-      - name: 时间窗口闸门（仅 05:00-09:30 执行）
+      - name: 时间窗口闸门（仅 03:00-09:30）
         id: gate
         run: |
           HM=$(TZ=Asia/Shanghai date +%H%M)
           echo "当前北京=$HM"
-          if [ "$HM" -ge 0500 ] && [ "$HM" -le 0930 ]; then echo "run=true" >> $GITHUB_OUTPUT; else echo "run=false" >> $GITHUB_OUTPUT; fi
+          if [ "$HM" -ge "0300" ] && [ "$HM" -le "0930" ]; then echo "run=true" >> $GITHUB_OUTPUT; else echo "run=false" >> $GITHUB_OUTPUT; fi
       - uses: actions/checkout@v4
         if: steps.gate.outputs.run == 'true'
       - uses: actions/setup-python@v5
@@ -178,12 +200,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 360
     steps:
-      - name: 时间窗口闸门（仅 05:00-12:00 执行）
+      - name: 时间窗口闸门（仅 05:30-12:00）
         id: gate
         run: |
           HM=$(TZ=Asia/Shanghai date +%H%M)
           echo "当前北京=$HM"
-          if [ "$HM" -ge 0500 ] && [ "$HM" -le 1200 ]; then echo "run=true" >> $GITHUB_OUTPUT; else echo "run=false" >> $GITHUB_OUTPUT; fi
+          if [ "$HM" -ge "0530" ] && [ "$HM" -le "1200" ]; then echo "run=true" >> $GITHUB_OUTPUT; else echo "run=false" >> $GITHUB_OUTPUT; fi
       - uses: actions/checkout@v4
         if: steps.gate.outputs.run == 'true'
       - uses: actions/setup-python@v5
@@ -226,14 +248,14 @@ jobs:
       group: seal
       cancel-in-progress: false
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 240
     steps:
-      - name: 时间窗口闸门（仅 12:00-15:30 执行）
+      - name: 时间窗口闸门（仅 11:30-15:30）
         id: gate
         run: |
           HM=$(TZ=Asia/Shanghai date +%H%M)
           echo "当前北京=$HM"
-          if [ "$HM" -ge 1200 ] && [ "$HM" -le 1530 ]; then echo "run=true" >> $GITHUB_OUTPUT; else echo "run=false" >> $GITHUB_OUTPUT; fi
+          if [ "$HM" -ge "1130" ] && [ "$HM" -le "1530" ]; then echo "run=true" >> $GITHUB_OUTPUT; else echo "run=false" >> $GITHUB_OUTPUT; fi
       - uses: actions/checkout@v4
         if: steps.gate.outputs.run == 'true'
       - uses: actions/setup-python@v5
