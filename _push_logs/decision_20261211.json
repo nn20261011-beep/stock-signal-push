@@ -1,0 +1,19 @@
+{
+ "day": "2026-12-11",
+ "stage": "冰点",
+ "action": "半仓",
+ "reason": "涨停 24 家、赚钱 -1.30%，历史未来5日 +0.23~+0.36%，反转试仓",
+ "env": {
+  "day": "2026-12-11",
+  "zt_n": 24,
+  "dt_n": 18,
+  "max_bd": 2,
+  "earn": -1.3003816158059913
+ },
+ "blocks": [],
+ "discipline_factor": 1.0,
+ "mode_factor": 1.0,
+ "max_weight": 0.1,
+ "max_picks": 10,
+ "picks": []
+}
