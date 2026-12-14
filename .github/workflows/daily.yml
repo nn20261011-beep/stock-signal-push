@@ -3,12 +3,12 @@ name: 每日选股信号推送
 on:
   schedule:
     # 【设计原则】
-    # 1. 不再使用长驻 job（原 seal_am/seal_pm 各跑 3-6 小时，一天占 runner 9 小时，极易触发滥用限流）。
+    # 1. 不再用长驻 job（原 seal_am/seal_pm 各跑 3-6 小时，一天占 runner 9 小时，极易触发滥用限流）。
     #    改为每次只扫一轮（7-15 秒）的短任务，全天总占用约 15 分钟。
     # 2. 触发点密集，单点被延迟/丢弃不影响后续覆盖。
     # 3. job 的 if 不精确匹配 cron 字符串（之前这个导致 job 全被 skip）。
-    # 4. 实际发什么由脚本内时间闸门 + 原子锁（auction_alert_lock / seal_sent 日期 json）决定，
-    #    多点触发不会重复发同一只票。
+    # 4. 实际发什么由脚本内时间闸门 + 原子锁（auction_alert_lock / seal_sent 日期 json）决定。
+    # 5. push 触发（仅 manual_trigger.txt）作为 schedule 彻底停摆时的应急入口。
 
     # 竞价梯队：北京 09:20 / 09:23 / 09:26 三点（脚本 wait_until 09:25:05 取数）
     - cron: '20 1 * * 1-5'
@@ -24,6 +24,9 @@ on:
     - cron: '17 10 * * 1-5'
     - cron: '23 12 * * 1-5'
     - cron: '19 14 * * 1-5'
+  push:
+    paths:
+      - '_push_logs/manual_trigger.txt'
   workflow_dispatch:
     inputs:
       job:
@@ -46,7 +49,7 @@ jobs:
   auction_alert:
     if: |
       github.event_name == 'workflow_dispatch' && (inputs.job == 'auction_alert' || inputs.job == 'all') ||
-      github.event_name == 'schedule'
+      (github.event_name == 'schedule' || github.event_name == 'push')
     concurrency:
       group: auction_alert
       cancel-in-progress: false
@@ -94,7 +97,7 @@ jobs:
   seal:
     if: |
       github.event_name == 'workflow_dispatch' && (inputs.job == 'seal' || inputs.job == 'all') ||
-      github.event_name == 'schedule'
+      (github.event_name == 'schedule' || github.event_name == 'push')
     concurrency:
       group: seal
       cancel-in-progress: false
@@ -124,7 +127,7 @@ jobs:
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
           MAIL_TO: ${{ secrets.MAIL_TO }}
           TZ: Asia/Shanghai
-        run: python seal_predict.py ${{ inputs.dry == 'true' && '--dry' || '' }}
+        run: python seal_predict.py
       - name: 归档去重状态
         if: always() && steps.gate.outputs.run == 'true'
         run: |
@@ -140,7 +143,10 @@ jobs:
   auction:
     if: |
       github.event_name == 'workflow_dispatch' && (inputs.job == 'auction' || inputs.job == 'all') ||
-      github.event_name == 'schedule'
+      (github.event_name == 'schedule' || github.event_name == 'push')
+    concurrency:
+      group: auction_brief
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -173,7 +179,7 @@ jobs:
   evening:
     if: |
       github.event_name == 'workflow_dispatch' && (inputs.job == 'evening' || inputs.job == 'all') ||
-      github.event_name == 'schedule'
+      (github.event_name == 'schedule' || github.event_name == 'push')
     concurrency:
       group: evening
       cancel-in-progress: false
