@@ -8,6 +8,7 @@ on:
     # 3. job 的 if 不精确匹配 cron 字符串（之前这个导致 job 全被 skip）。
     # 4. 实际发什么由脚本内时间闸门 + 原子锁决定。
     # 5. 主链路：workflow_run 监听 pages build → 心跳 commit 自循环（不依赖 GitHub schedule）。
+    # 6. 心跳全天不停（盘中3分钟一轮、盘后14分钟一轮），保证次日开盘前循环已在运行。
 
     # 竞价梯队：北京 09:20 / 09:23 / 09:26
     - cron: '20 1 * * 1-5'
@@ -247,21 +248,20 @@ jobs:
       group: heartbeat
       cancel-in-progress: false
     runs-on: ubuntu-latest
-    timeout-minutes: 16
+    timeout-minutes: 18
     steps:
-      - name: 时间闸门（仅盘中 09:20-15:00 维持循环，盘后停止不消耗资源）
-        id: gate
+      - uses: actions/checkout@v4
+      - name: 全天维持循环（盘中3分钟一轮，盘后14分钟一轮）
         run: |
           HM=$(TZ=Asia/Shanghai date +%H%M)
           echo "当前北京=$HM"
-          if [ "${{ inputs.force }}" = "true" ]; then echo "run=true" >> $GITHUB_OUTPUT; exit 0; fi
-          if [ "$HM" -ge 0920 ] && [ "$HM" -le 1500 ]; then echo "run=true" >> $GITHUB_OUTPUT; else echo "run=false" >> $GITHUB_OUTPUT; fi
-      - uses: actions/checkout@v4
-        if: steps.gate.outputs.run == 'true'
-      - name: 写心跳（触发下一轮，间隔约 3 分钟）
-        if: steps.gate.outputs.run == 'true'
-        run: |
-          sleep 150
+          if [ "$HM" -ge 0900 ] && [ "$HM" -le 1500 ]; then
+            SLEEP=150
+          else
+            SLEEP=800
+          fi
+          echo "本轮间隔 ${SLEEP}s"
+          sleep $SLEEP
           git config user.name "signal-bot"
           git config user.email "bot@users.noreply.github.com"
           echo "heartbeat $(date -u +%F\ %T)" > _push_logs/heartbeat.txt
