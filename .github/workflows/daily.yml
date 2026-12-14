@@ -2,24 +2,24 @@ name: 每日选股信号推送
 
 on:
   schedule:
-    # 设计原则：
-    # 1. 触发点只决定"什么时候尝试"，发什么由脚本内时间闸门+原子锁决定，多触发不会重复发信。
-    # 2. 竞价/封板触发点尽量提前，对冲 GitHub schedule 延迟（实测延迟 1-9 小时不等）。
-    #    脚本 wait_until('092505') 会自旋等到 9:25 才取数发信，早启动不影响内容。
-    # 3. job 的 if 不再精确匹配 cron 字符串（调度器缓存导致匹配失败、job 被误 skip）。
+    # 【设计原则】
+    # 1. 不再使用长驻 job（原 seal_am/seal_pm 各跑 3-6 小时，一天占 runner 9 小时，极易触发滥用限流）。
+    #    改为每次只扫一轮（7-15 秒）的短任务，全天总占用约 15 分钟。
+    # 2. 触发点密集，单点被延迟/丢弃不影响后续覆盖。
+    # 3. job 的 if 不精确匹配 cron 字符串（之前这个导致 job 全被 skip）。
+    # 4. 实际发什么由脚本内时间闸门 + 原子锁（auction_alert_lock / seal_sent 日期 json）决定，
+    #    多点触发不会重复发同一只票。
 
-    # 竞价梯队：北京 04:07 / 05:07 / 06:07 三点（容忍 5 小时延迟）
-    - cron: '7 20 * * 0-4'
-    - cron: '7 21 * * 0-4'
-    - cron: '7 22 * * 0-4'
-    # 封板上午：北京 06:17 / 07:17（跑到 12:00，受 6 小时 job 上限约束不能更早）
-    - cron: '17 22 * * 0-4'
-    - cron: '17 23 * * 0-4'
+    # 竞价梯队：北京 09:20 / 09:23 / 09:26 三点（脚本 wait_until 09:25:05 取数）
+    - cron: '20 1 * * 1-5'
+    - cron: '23 1 * * 1-5'
+    - cron: '26 1 * * 1-5'
+    # 封板扫描上午：北京 09:00-11:57 每 3 分钟（UTC 1:00-3:57）
+    - cron: '*/3 1-3 * * 1-5'
+    # 封板扫描下午：北京 13:00-14:57 每 3 分钟（UTC 5:00-6:57）
+    - cron: '*/3 5-6 * * 1-5'
     # 模式简报：北京 09:13
     - cron: '13 1 * * 1-5'
-    # 封板下午：北京 12:11 / 13:11
-    - cron: '11 4 * * 1-5'
-    - cron: '11 5 * * 1-5'
     # 晚间清单：北京 18:17 / 20:23 / 22:19
     - cron: '17 10 * * 1-5'
     - cron: '23 12 * * 1-5'
@@ -27,9 +27,9 @@ on:
   workflow_dispatch:
     inputs:
       job:
-        description: 'evening=晚间清单 / auction=竞价确认 / seal_am=封板上午段 / seal_pm=封板下午段 / auction_alert=竞价梯队'
+        description: 'all=全部 / evening=晚间清单 / auction=模式简报 / seal=封板单轮 / auction_alert=竞价梯队'
         required: false
-        default: 'evening'
+        default: 'all'
       dry:
         description: '只生成不发信'
         required: false
@@ -43,32 +43,159 @@ permissions:
   contents: write
 
 jobs:
-  evening:
+  auction_alert:
     if: |
-      github.event_name == 'workflow_dispatch' && inputs.job == 'evening' ||
+      github.event_name == 'workflow_dispatch' && (inputs.job == 'auction_alert' || inputs.job == 'all') ||
       github.event_name == 'schedule'
     concurrency:
-      group: evening
+      group: auction_alert
       cancel-in-progress: false
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
-      - name: 时间窗口闸门（仅 17-23 点）
+      - name: 时间窗口闸门（仅 09:15-09:30）
         id: gate
         run: |
-          H=$(TZ=Asia/Shanghai date +%H)
-          echo "当前北京小时=$H"
-          if [ "$H" -ge "17" ] && [ "$H" -le "23" ]; then echo "run=true" >> $GITHUB_OUTPUT; else echo "run=false" >> $GITHUB_OUTPUT; fi
+          HM=$(TZ=Asia/Shanghai date +%H%M)
+          echo "当前北京=$HM"
+          if [ "${{ inputs.force }}" = "true" ]; then echo "run=true" >> $GITHUB_OUTPUT; exit 0; fi
+          if [ "$HM" -ge 0915 ] && [ "$HM" -le 0930 ]; then echo "run=true" >> $GITHUB_OUTPUT; else echo "run=false" >> $GITHUB_OUTPUT; fi
       - uses: actions/checkout@v4
         if: steps.gate.outputs.run == 'true'
       - uses: actions/setup-python@v5
         if: steps.gate.outputs.run == 'true'
         with:
           python-version: '3.11'
-          cache: 'pip'
       - name: 安装依赖
         if: steps.gate.outputs.run == 'true'
-        run: pip install -q numpy==2.1.3 pandas==2.2.3
+        run: pip install -q numpy pandas --quiet
+      - name: 竞价梯队与选股
+        if: steps.gate.outputs.run == 'true'
+        env:
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          MAIL_TO: ${{ secrets.MAIL_TO }}
+          TZ: Asia/Shanghai
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ARGS=""
+          if [ "${{ inputs.force }}" = "true" ]; then ARGS="--force"; fi
+          python auction_alert.py $ARGS || exit 1
+          python auction_pick.py $ARGS || echo "竞价选股失败，梯队已发"
+          git config user.name "signal-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add -f _push_logs/auction_alert_lock.txt _push_logs/send.log 2>/dev/null || true
+          if git diff --cached --quiet; then echo "无新增"; else
+            git commit -m "auction lock $(date -u +%F)" || true
+            git pull --rebase origin main || true
+            git push origin main || true
+          fi
+
+  seal:
+    if: |
+      github.event_name == 'workflow_dispatch' && (inputs.job == 'seal' || inputs.job == 'all') ||
+      github.event_name == 'schedule'
+    concurrency:
+      group: seal
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: 时间窗口闸门（仅 09:25-14:55）
+        id: gate
+        run: |
+          HM=$(TZ=Asia/Shanghai date +%H%M)
+          echo "当前北京=$HM"
+          if [ "${{ inputs.force }}" = "true" ]; then echo "run=true" >> $GITHUB_OUTPUT; exit 0; fi
+          if [ "$HM" -ge 0925 ] && [ "$HM" -le 1455 ]; then echo "run=true" >> $GITHUB_OUTPUT; else echo "run=false" >> $GITHUB_OUTPUT; fi
+      - uses: actions/checkout@v4
+        if: steps.gate.outputs.run == 'true'
+      - uses: actions/setup-python@v5
+        if: steps.gate.outputs.run == 'true'
+        with:
+          python-version: '3.11'
+      - name: 安装依赖
+        if: steps.gate.outputs.run == 'true'
+        run: pip install -q numpy pandas --quiet
+      - name: 封板扫描（单轮，命中即发）
+        if: steps.gate.outputs.run == 'true'
+        env:
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          MAIL_TO: ${{ secrets.MAIL_TO }}
+          TZ: Asia/Shanghai
+        run: python seal_predict.py ${{ inputs.dry == 'true' && '--dry' || '' }}
+      - name: 归档去重状态
+        if: always() && steps.gate.outputs.run == 'true'
+        run: |
+          git config user.name "signal-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add -f _push_logs/seal_sent_*.json _push_logs/send.log 2>/dev/null || true
+          if git diff --cached --quiet; then echo "无新增"; else
+            git commit -m "seal sent $(date -u +%F-%H%M)" || true
+            git pull --rebase origin main || true
+            git push origin main || true
+          fi
+
+  auction:
+    if: |
+      github.event_name == 'workflow_dispatch' && (inputs.job == 'auction' || inputs.job == 'all') ||
+      github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: 时间窗口闸门（仅 08:30-10:30）
+        id: gate
+        run: |
+          HM=$(TZ=Asia/Shanghai date +%H%M)
+          echo "当前北京=$HM"
+          if [ "${{ inputs.force }}" = "true" ]; then echo "run=true" >> $GITHUB_OUTPUT; exit 0; fi
+          if [ "$HM" -ge 0830 ] && [ "$HM" -le 1030 ]; then echo "run=true" >> $GITHUB_OUTPUT; else echo "run=false" >> $GITHUB_OUTPUT; fi
+      - uses: actions/checkout@v4
+        if: steps.gate.outputs.run == 'true'
+      - uses: actions/setup-python@v5
+        if: steps.gate.outputs.run == 'true'
+        with:
+          python-version: '3.11'
+      - name: 安装依赖
+        if: steps.gate.outputs.run == 'true'
+        run: pip install -q numpy pandas --quiet
+      - name: 竞价时段模式简报
+        if: steps.gate.outputs.run == 'true'
+        env:
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          MAIL_TO: ${{ secrets.MAIL_TO }}
+          GH_TOKEN: ${{ github.token }}
+          TZ: Asia/Shanghai
+        run: python mode_brief.py || true
+
+  evening:
+    if: |
+      github.event_name == 'workflow_dispatch' && (inputs.job == 'evening' || inputs.job == 'all') ||
+      github.event_name == 'schedule'
+    concurrency:
+      group: evening
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: 时间窗口闸门（仅 17-23 点）
+        id: gate
+        run: |
+          H=$(TZ=Asia/Shanghai date +%H)
+          echo "当前北京小时=$H"
+          if [ "${{ inputs.force }}" = "true" ]; then echo "run=true" >> $GITHUB_OUTPUT; exit 0; fi
+          if [ "$H" -ge 17 ] && [ "$H" -le 23 ]; then echo "run=true" >> $GITHUB_OUTPUT; else echo "run=false" >> $GITHUB_OUTPUT; fi
+      - uses: actions/checkout@v4
+        if: steps.gate.outputs.run == 'true'
+      - uses: actions/setup-python@v5
+        if: steps.gate.outputs.run == 'true'
+        with:
+          python-version: '3.11'
+      - name: 安装依赖
+        if: steps.gate.outputs.run == 'true'
+        run: pip install -q numpy pandas --quiet
       - name: 抓当日行情增量
         if: steps.gate.outputs.run == 'true'
         run: python live_fetch.py
@@ -83,23 +210,14 @@ jobs:
         run: python redline_check.py --cloud
       - name: 七层决策
         if: steps.gate.outputs.run == 'true'
-        env:
-          DRY_RUN: ${{ inputs.dry }}
-        run: |
-          ARGS=""
-          if [ "$DRY_RUN" = "true" ]; then ARGS="--dry"; fi
-          python system_v4.py $ARGS
+        run: python system_v4.py
       - name: 发送 v4 决策邮件
         if: steps.gate.outputs.run == 'true'
         env:
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
           MAIL_TO: ${{ secrets.MAIL_TO }}
-          DRY_RUN: ${{ inputs.dry }}
-        run: |
-          ARGS=""
-          if [ "$DRY_RUN" = "true" ]; then ARGS="--dry"; fi
-          python notify_v4.py $ARGS
+        run: python notify_v4.py
       - name: 归档
         if: steps.gate.outputs.run == 'true'
         run: |
@@ -107,178 +225,7 @@ jobs:
           git config user.email "bot@users.noreply.github.com"
           git add -f _push_logs _hist.pkl.gz 2>/dev/null || true
           if git diff --cached --quiet; then echo "无新增"; else
-            git commit -m "v3 evening logs $(date -u +%F)"
+            git commit -m "evening logs $(date -u +%F)"
             git pull --rebase origin main || true
             git push origin main || true
           fi
-
-  auction:
-    if: |
-      github.event_name == 'workflow_dispatch' && inputs.job == 'auction' ||
-      github.event_name == 'schedule'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - name: 时间窗口闸门（仅 08:00-11:00）
-        id: gate
-        run: |
-          HM=$(TZ=Asia/Shanghai date +%H%M)
-          echo "当前北京=$HM"
-          if [ "$HM" -ge "0800" ] && [ "$HM" -le "1100" ]; then echo "run=true" >> $GITHUB_OUTPUT; else echo "run=false" >> $GITHUB_OUTPUT; fi
-      - uses: actions/checkout@v4
-        if: steps.gate.outputs.run == 'true'
-      - uses: actions/setup-python@v5
-        if: steps.gate.outputs.run == 'true'
-        with:
-          python-version: '3.11'
-          cache: 'pip'
-      - name: 竞价时段模式简报
-        if: steps.gate.outputs.run == 'true'
-        env:
-          SMTP_USER: ${{ secrets.SMTP_USER }}
-          SMTP_PASS: ${{ secrets.SMTP_PASS }}
-          MAIL_TO: ${{ secrets.MAIL_TO }}
-          GH_TOKEN: ${{ github.token }}
-          TZ: Asia/Shanghai
-        run: python mode_brief.py || true
-
-  auction_alert:
-    if: |
-      github.event_name == 'workflow_dispatch' && inputs.job == 'auction_alert' ||
-      github.event_name == 'schedule'
-    concurrency:
-      group: auction_alert
-      cancel-in-progress: false
-    runs-on: ubuntu-latest
-    timeout-minutes: 360
-    steps:
-      - name: 时间窗口闸门（仅 03:00-09:30）
-        id: gate
-        run: |
-          HM=$(TZ=Asia/Shanghai date +%H%M)
-          echo "当前北京=$HM"
-          if [ "$HM" -ge "0300" ] && [ "$HM" -le "0930" ]; then echo "run=true" >> $GITHUB_OUTPUT; else echo "run=false" >> $GITHUB_OUTPUT; fi
-      - uses: actions/checkout@v4
-        if: steps.gate.outputs.run == 'true'
-      - uses: actions/setup-python@v5
-        if: steps.gate.outputs.run == 'true'
-        with:
-          python-version: '3.11'
-      - name: 安装依赖
-        if: steps.gate.outputs.run == 'true'
-        run: pip install -q numpy==2.1.3 pandas==2.2.3
-      - name: 竞价前补齐历史数据
-        if: steps.gate.outputs.run == 'true'
-        run: python live_fetch.py
-      - name: 集合竞价梯队（wait 到 9:25:05 取数，原子锁去重）
-        if: steps.gate.outputs.run == 'true'
-        env:
-          SMTP_USER: ${{ secrets.SMTP_USER }}
-          SMTP_PASS: ${{ secrets.SMTP_PASS }}
-          MAIL_TO: ${{ secrets.MAIL_TO }}
-          TZ: Asia/Shanghai
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          python auction_alert.py || exit 1
-          python auction_pick.py || echo "竞价选股失败，梯队已发，不阻断"
-          git config user.name "signal-bot"
-          git config user.email "bot@users.noreply.github.com"
-          git add -f _push_logs/auction_alert_lock.txt _push_logs/send.log 2>/dev/null || true
-          if git diff --cached --quiet; then echo "无新增"; else
-            git commit -m "auction alert $(date -u +%F)" || true
-            git pull --rebase origin main || true
-            git push origin main || true
-          fi
-
-  seal_am:
-    if: |
-      github.event_name == 'workflow_dispatch' && inputs.job == 'seal_am' ||
-      github.event_name == 'schedule'
-    concurrency:
-      group: seal
-      cancel-in-progress: false
-    runs-on: ubuntu-latest
-    timeout-minutes: 360
-    steps:
-      - name: 时间窗口闸门（仅 05:30-12:00）
-        id: gate
-        run: |
-          HM=$(TZ=Asia/Shanghai date +%H%M)
-          echo "当前北京=$HM"
-          if [ "$HM" -ge "0530" ] && [ "$HM" -le "1200" ]; then echo "run=true" >> $GITHUB_OUTPUT; else echo "run=false" >> $GITHUB_OUTPUT; fi
-      - uses: actions/checkout@v4
-        if: steps.gate.outputs.run == 'true'
-      - uses: actions/setup-python@v5
-        if: steps.gate.outputs.run == 'true'
-        with:
-          python-version: '3.11'
-          cache: 'pip'
-      - name: 安装依赖
-        if: steps.gate.outputs.run == 'true'
-        run: pip install -q numpy==2.1.3 pandas==2.2.3
-      - name: 盘中封板预警
-        if: steps.gate.outputs.run == 'true'
-        env:
-          SMTP_USER: ${{ secrets.SMTP_USER }}
-          SMTP_PASS: ${{ secrets.SMTP_PASS }}
-          MAIL_TO: ${{ secrets.MAIL_TO }}
-          TZ: Asia/Shanghai
-        run: |
-          ARGS=""
-          if [ "${{ inputs.dry }}" = "true" ]; then ARGS="$ARGS --dry"; fi
-          if [ "${{ inputs.force }}" = "true" ]; then ARGS="$ARGS --force"; fi
-          INTRADAY_ROUNDS=0 INTRADAY_GAP=0 INTRADAY_STOP_HM=1200 python intraday_loop.py $ARGS
-      - name: 归档盘中去重状态
-        if: always() && steps.gate.outputs.run == 'true'
-        run: |
-          git config user.name "signal-bot"
-          git config user.email "bot@users.noreply.github.com"
-          git add -f _push_logs/seal_sent_*.json _push_logs/seal_count_*.txt _push_logs/send.log 2>/dev/null || true
-          if git diff --cached --quiet; then echo "无新增"; else
-            git commit -m "seal logs $(date -u +%F-%H%M)" || true
-            git pull --rebase origin main || true
-            git push origin main || true
-          fi
-
-  seal_pm:
-    if: |
-      github.event_name == 'workflow_dispatch' && inputs.job == 'seal_pm' ||
-      github.event_name == 'schedule'
-    concurrency:
-      group: seal
-      cancel-in-progress: false
-    runs-on: ubuntu-latest
-    timeout-minutes: 240
-    steps:
-      - name: 时间窗口闸门（仅 11:30-15:30）
-        id: gate
-        run: |
-          HM=$(TZ=Asia/Shanghai date +%H%M)
-          echo "当前北京=$HM"
-          if [ "$HM" -ge "1130" ] && [ "$HM" -le "1530" ]; then echo "run=true" >> $GITHUB_OUTPUT; else echo "run=false" >> $GITHUB_OUTPUT; fi
-      - uses: actions/checkout@v4
-        if: steps.gate.outputs.run == 'true'
-      - uses: actions/setup-python@v5
-        if: steps.gate.outputs.run == 'true'
-        with:
-          python-version: '3.11'
-          cache: 'pip'
-      - name: 安装依赖
-        if: steps.gate.outputs.run == 'true'
-        run: pip install -q numpy==2.1.3 pandas==2.2.3
-      - name: 盘中封板预警（下午段）
-        if: steps.gate.outputs.run == 'true'
-        env:
-          SMTP_USER: ${{ secrets.SMTP_USER }}
-          SMTP_PASS: ${{ secrets.SMTP_PASS }}
-          MAIL_TO: ${{ secrets.MAIL_TO }}
-          TZ: Asia/Shanghai
-        run: INTRADAY_ROUNDS=0 INTRADAY_GAP=0 INTRADAY_STOP_HM=1450 python intraday_loop.py
-      - name: 归档下午去重状态
-        if: always() && steps.gate.outputs.run == 'true'
-        run: |
-          git pull --rebase origin main || true
-          git config user.name "signal-bot"
-          git config user.email "bot@users.noreply.github.com"
-          git add -f _push_logs/seal_sent_*.json _push_logs/send.log 2>/dev/null || true
-          git diff --cached --quiet || (git commit -m "seal pm logs $(date -u +%F)" && git push origin main) || true
