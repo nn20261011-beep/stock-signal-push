@@ -240,12 +240,15 @@ jobs:
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
           MAIL_TO: ${{ secrets.MAIL_TO }}
         run: python notify_v4.py
+      - name: 生成云函数参考数据 seal_ref.json
+        if: steps.gate.outputs.run == 'true'
+        run: python make_seal_ref.py
       - name: 归档
         if: steps.gate.outputs.run == 'true'
         run: |
           git config user.name "signal-bot"
           git config user.email "bot@users.noreply.github.com"
-          git add -f _push_logs _hist.pkl.gz 2>/dev/null || true
+          git add -f _push_logs _hist.pkl.gz seal_ref.json 2>/dev/null || true
           if git diff --cached --quiet; then echo "无新增"; else
             git commit -m "evening logs $(date -u +%F)"
             git pull --rebase origin main || true
