@@ -205,8 +205,20 @@ def main():
                    r['vr5'] if r['vr5'] is not None else -1,
                    r['theme'], r['theme_zt'], r['yizi']), flush=True)
     else:
-        AA.send(subj, html)
-        log('已发', subj, flush=True)
+        # 2026-12-15 独立当日去重锁: 心跳循环多轮触发时, 竞价选股只发一次
+        import os
+        lockfile = os.path.join(AA.BASE, '_push_logs', 'auction_pick_%s.lock' % now.strftime('%Y%m%d'))
+        if os.path.exists(lockfile):
+            log('今日竞价选股已发, 跳过', flush=True)
+        else:
+            AA.send(subj, html)
+            try:
+                os.makedirs(os.path.dirname(lockfile), exist_ok=True)
+                with open(lockfile, 'w', encoding='utf-8') as lf:
+                    lf.write(now.strftime('%Y-%m-%d %H:%M:%S') + ' | ' + subj + '\n')
+            except Exception as e:
+                log('写锁失败(不影响已发): %s' % e, flush=True)
+            log('已发', subj, flush=True)
 
 
 if __name__ == '__main__':
