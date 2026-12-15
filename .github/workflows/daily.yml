@@ -9,6 +9,7 @@ on:
     # 4. 实际发什么由脚本内时间闸门 + 原子锁决定。
     # 5. 主链路：workflow_run 监听 pages build → 心跳 commit 自循环（不依赖 GitHub schedule）。
     # 6. 心跳全天不停（盘中3分钟一轮、盘后14分钟一轮），保证次日开盘前循环已在运行。
+    # 7. 2026-12-15: 封板扫描已迁移至 CloudBase 云函数 sealMinute（每分钟 timer），此处 seal 仅保留手动。
 
     # 竞价梯队：北京 09:20 / 09:23 / 09:26
     - cron: '20 1 * * 1-5'
@@ -91,7 +92,7 @@ jobs:
           python auction_pick.py $ARGS || echo "竞价选股失败，梯队已发"
           git config user.name "signal-bot"
           git config user.email "bot@users.noreply.github.com"
-          git add -f _push_logs/auction_alert_lock.txt _push_logs/send.log 2>/dev/null || true
+          git add -f _push_logs/auction_alert_lock.txt _push_logs/auction_pick_*.lock _push_logs/send.log 2>/dev/null || true
           if git diff --cached --quiet; then echo "无新增"; else
             git commit -m "auction lock $(date -u +%F)" || true
             git pull --rebase origin main || true
@@ -99,9 +100,9 @@ jobs:
           fi
 
   seal:
+    # 2026-12-15: 封板已改由 CloudBase 云函数 sealMinute(每分钟 timer)负责; 此处仅手动触发, 避免双发
     if: |
-      github.event_name == 'workflow_dispatch' && (inputs.job == 'seal' || inputs.job == 'all') ||
-      (github.event_name == 'schedule' || github.event_name == 'push' || github.event_name == 'workflow_run')
+      github.event_name == 'workflow_dispatch' && (inputs.job == 'seal' || inputs.job == 'all')
     concurrency:
       group: seal
       cancel-in-progress: false
