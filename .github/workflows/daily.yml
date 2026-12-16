@@ -9,7 +9,7 @@ on:
     # 4. 实际发什么由脚本内时间闸门 + 原子锁决定。
     # 5. 主链路：workflow_run 监听 pages build → 心跳 commit 自循环（不依赖 GitHub schedule）。
     # 6. 心跳全天不停（盘中3分钟一轮、盘后14分钟一轮），保证次日开盘前循环已在运行。
-    # 7. 2026-12-15: 封板扫描已迁移至 CloudBase 云函数 sealMinute（每分钟 timer），此处 seal 仅保留手动。
+    # 7. 2026-12-15曾迁 CloudBase sealMinute, 但 12-16 体验版积分耗尽云函数停摆 → 恢复 GitHub seal 兜底
 
     # 竞价梯队：北京 09:20 / 09:23 / 09:26
     - cron: '20 1 * * 1-5'
@@ -100,9 +100,10 @@ jobs:
           fi
 
   seal:
-    # 2026-12-15: 封板已改由 CloudBase 云函数 sealMinute(每分钟 timer)负责; 此处仅手动触发, 避免双发
+    # 2026-12-16: CloudBase 体验版积分耗尽导致云函数停摆, 恢复 GitHub 心跳兜底
     if: |
-      github.event_name == 'workflow_dispatch' && (inputs.job == 'seal' || inputs.job == 'all')
+      github.event_name == 'workflow_dispatch' && (inputs.job == 'seal' || inputs.job == 'all') ||
+      (github.event_name == 'schedule' || github.event_name == 'push' || github.event_name == 'workflow_run')
     concurrency:
       group: seal
       cancel-in-progress: false
