@@ -18,6 +18,9 @@ auction_pick.py —— 集合竞价选股（独立邮件，9:25 紧随竞价梯�
 import os
 import sys
 import json
+import base64
+import urllib.request
+import urllib.error
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone, timedelta
@@ -97,6 +100,55 @@ def build_html(picks, n_codes, ts):
     return ''.join(out)
 
 
+def claim_pick_lock():
+    """竞价选股独立原子锁(GitHub Contents API, 与 auction_alert 分开文件)"""
+    token = os.environ.get('GH_TOKEN')
+    if not token:
+        print('无 GH_TOKEN，跳过锁检查直接发信', flush=True)
+        return True
+    today = datetime.now(BJ).strftime('%Y%m%d')
+    api = ('https://api.github.com/repos/nn20261011-beep/stock-signal-push/contents/'
+           '_push_logs/auction_pick_lock.txt')
+    hdr = {'User-Agent': 'Mozilla/5.0', 'Authorization': 'token ' + token,
+           'Accept': 'application/vnd.github+json'}
+    sha = None
+    try:
+        j = json.loads(urllib.request.urlopen(urllib.request.Request(
+            api + '?ref=main', headers=hdr), timeout=15).read())
+        sha = j.get('sha')
+        old = base64.b64decode(j['content']).decode('utf-8', 'ignore')
+        if today in old:
+            print('竞价选股：今日已发，退出', flush=True)
+            return False
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            print('读锁失败 %s，跳过锁检查继续发信' % e.code, flush=True)
+            return True
+    except Exception as e:
+        print('读锁异常 %s，跳过锁检查继续发信' % e, flush=True)
+        return True
+    payload = json.dumps({
+        'message': 'auction pick lock ' + today,
+        'content': base64.b64encode((today + ' ' + datetime.now(BJ).strftime('%H:%M:%S') + '\n').encode()).decode(),
+        'sha': sha,
+        'branch': 'main',
+    }).encode()
+    try:
+        req = urllib.request.Request(api, data=payload, headers={**hdr, 'Content-Type': 'application/json'}, method='PUT')
+        urllib.request.urlopen(req, timeout=20).read()
+        print('竞价选股：抢锁成功，发信', flush=True)
+        return True
+    except urllib.error.HTTPError as e:
+        if e.code in (409, 422):
+            print('竞价选股：抢锁失败 %s（另一 job 已抢到），退出' % e.code, flush=True)
+            return False
+        print('竞价选股：抢锁失败 %s，继续发信' % e.code, flush=True)
+        return True
+    except Exception as e:
+        print('竞价选股：抢锁异常 %s，继续发信' % e, flush=True)
+        return True
+
+
 def main():
     dry = '--dry' in sys.argv
     force = '--force' in sys.argv
@@ -127,7 +179,7 @@ def main():
         html = build_html([], len(codes), now.strftime('%Y-%m-%d %H:%M:%S'))
         if dry:
             log('[DRY]', subj, flush=True)
-        else:
+        elif claim_pick_lock():
             AA.send(subj, html)
             log('已发', subj, flush=True)
         return
@@ -205,19 +257,9 @@ def main():
                    r['vr5'] if r['vr5'] is not None else -1,
                    r['theme'], r['theme_zt'], r['yizi']), flush=True)
     else:
-        # 2026-12-15 独立当日去重锁: 心跳循环多轮触发时, 竞价选股只发一次
-        import os
-        lockfile = os.path.join(AA.BASE, '_push_logs', 'auction_pick_%s.lock' % now.strftime('%Y%m%d'))
-        if os.path.exists(lockfile):
-            log('今日竞价选股已发, 跳过', flush=True)
-        else:
+        # 2026-12-16 改为 GitHub API 原子锁(原本地文件锁多轮并发有竞态, 仍发2封)
+        if claim_pick_lock():
             AA.send(subj, html)
-            try:
-                os.makedirs(os.path.dirname(lockfile), exist_ok=True)
-                with open(lockfile, 'w', encoding='utf-8') as lf:
-                    lf.write(now.strftime('%Y-%m-%d %H:%M:%S') + ' | ' + subj + '\n')
-            except Exception as e:
-                log('写锁失败(不影响已发): %s' % e, flush=True)
             log('已发', subj, flush=True)
 
 
