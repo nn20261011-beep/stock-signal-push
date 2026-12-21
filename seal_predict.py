@@ -12,7 +12,7 @@ seal_predict.py —— 盘中「即将封板」预警
 时间闸门：只在 9:30~14:50 运行；其余时段直接退出。
 不再限制每天推送封数与每封只数——只保留「同一只票当天不重复推」。
 """
-import os, sys, json, gzip, pickle, smtplib, ssl, time
+import os, sys, json, gzip, pickle, smtplib, ssl, time, base64
 import urllib.request
 from decimal import Decimal, ROUND_HALF_UP
 from datetime import datetime, timezone, timedelta
@@ -144,6 +144,62 @@ def send(subject, html):
     s.quit()
 
 
+def claim_seal_lock(codes, now):
+    """原子把本轮命中票写入 GitHub 去重表。返回 True=抢到可发；False=另一轮已抢到/冲突。
+    无 token / 读失败 / 写异常 一律返回 True 照发（漏发比多发严重；本地文件仍做二次去重）。"""
+    token = os.environ.get('GH_TOKEN')
+    if not token:
+        print('seal: 无 GH_TOKEN，跳过原子锁继续发信', flush=True)
+        return True
+    today = now.strftime('%Y%m%d')
+    api = ('https://api.github.com/repos/nn20261011-beep/stock-signal-push/contents/'
+           '_push_logs/seal_sent_%s.json' % today)
+    hdr = {'User-Agent': 'Mozilla/5.0', 'Authorization': 'token ' + token,
+           'Accept': 'application/vnd.github+json'}
+    sha = None
+    sent = {}
+    try:
+        j = json.loads(urllib.request.urlopen(urllib.request.Request(
+            api + '?ref=main', headers=hdr), timeout=15).read())
+        sha = j.get('sha')
+        sent = json.loads(base64.b64decode(j['content']).decode('utf-8', 'ignore'))
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            print('seal: 读去重表失败 %s，跳过锁继续发信' % e.code, flush=True)
+            return True
+    except Exception as e:
+        print('seal: 读去重表异常 %s，跳过锁继续发信' % e, flush=True)
+        return True
+    fresh = [c for c in codes if c not in sent]
+    if not fresh:
+        print('seal: 本轮命中票均已在去重表，退出', flush=True)
+        return False
+    for c in fresh:
+        sent[c] = now.strftime('%H:%M')
+    payload = json.dumps({
+        'message': 'seal atom lock ' + now.strftime('%Y%m%d-%H%M%S'),
+        'content': base64.b64encode(json.dumps(sent, ensure_ascii=False).encode()).decode(),
+        'sha': sha,
+        'branch': 'main',
+    }).encode()
+    try:
+        req = urllib.request.Request(api, data=payload,
+                                     headers={**hdr, 'Content-Type': 'application/json'},
+                                     method='PUT')
+        urllib.request.urlopen(req, timeout=20).read()
+        print('seal: 原子锁写入成功，本轮 %d 只可发' % len(fresh), flush=True)
+        return True
+    except urllib.error.HTTPError as e:
+        if e.code in (409, 422):
+            print('seal: 原子锁冲突 %s（另一轮已抢到），退出' % e.code, flush=True)
+            return False
+        print('seal: 原子锁写入失败 %s，继续发信' % e.code, flush=True)
+        return True
+    except Exception as e:
+        print('seal: 原子锁异常 %s，继续发信' % e, flush=True)
+        return True
+
+
 def main():
     dry = '--dry' in sys.argv
     force = '--force' in sys.argv
@@ -241,6 +297,10 @@ def main():
     print('命中 %d 只' % len(hits), flush=True)
 
     # 记录本次推送的票（同一只当天不重复推，唯一保留的去重）
+    # 2026-12-21: 原子去重(与竞价选股同套)。并发 workflow_run 各读旧本地文件
+    # 导致同票重复推送；改为 GitHub Contents API 带 SHA 写入，冲突即退出。
+    if not dry and hits and not claim_seal_lock([h['code'] for h in hits], now):
+        return
     if hits and not dry:
         for h in hits:
             sent[h['code']] = now.strftime('%H:%M')
