@@ -40,6 +40,11 @@ GEN_BD = ['沪股通', '深股通', '标准普尔', '富时罗素', 'MSCI中国'
           'IPO受益', '中特估', '周期股', '百元股', '低价股', '超跌股', '股权分散',
           '业绩预降', '2026中报扭亏', '2026中报预减', '高成长股', '深成500', '标普500', '创投']
 
+# 2026-12-22: 东财F10返回的风险/事件标签不是题材；精确匹配漏掉「即将解禁」等变体，
+# 改子串包含匹配。凯撒旅业(000796)因此被误选主题材为「即将解禁」。
+RISK_BD = ['疑似减持受限', '风险提示', '久不分红', '即将解禁', '限售解禁', '预约解禁',
+             '减持', '解禁', '质押', '商誉', '诉讼', '问询', '监管']
+
 
 def f10_concepts(code):
     """只对命中票实时拉东财 F10 概念，避免依赖 500KB 映射文件"""
@@ -52,7 +57,7 @@ def f10_concepts(code):
                 u, headers={'User-Agent': UA['User-Agent'],
                             'Referer': 'https://emweb.securities.eastmoney.com/'}), timeout=10).read())
             got = [x['BOARD_NAME'].strip() for x in j.get('ssbk', [])]
-            got = [x for x in got if not any(k in x for k in SKIP_BD) and x not in GEN_BD]
+            got = [x for x in got if not any(k in x for k in SKIP_BD) and x not in GEN_BD and not any(k in x for k in RISK_BD)]
             if got:
                 return got
         except Exception:
