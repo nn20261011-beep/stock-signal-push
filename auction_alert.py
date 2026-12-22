@@ -43,6 +43,11 @@ GENERIC = ['沪股通', '深股通', '标准普尔', '富时罗素', 'MSCI中国
            # 2026-12-21: 东财F10返回的风险标签不是题材, 混进题材池后因出现频次高被选为"主题材"(18只里11只中标)
            '疑似减持受限', '风险提示', '久不分红', '减持', '解禁', '质押', '商誉', '诉讼', '问询', '监管']
 
+# 2026-12-22: 东财F10返回的风险/事件标签不是题材；精确匹配漏掉「即将解禁」等变体，
+# 改子串包含匹配。凯撒旅业(000796)因此被误选主题材为「即将解禁」。
+RISK_TAGS = ['疑似减持受限', '风险提示', '久不分红', '即将解禁', '限售解禁', '预约解禁',
+             '减持', '解禁', '质押', '商誉', '诉讼', '问询', '监管']
+
 
 def zt_price(pc):
     return float((Decimal(str(pc)) * Decimal('1.10')).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP))
@@ -135,7 +140,7 @@ def core_concepts(code):
             j = json.loads(urllib.request.urlopen(
                 urllib.request.Request(u, headers=UA_EM), timeout=12).read())
             names = [x['BOARD_NAME'] for x in j.get('ssbk', [])]
-            got = [x for x in names if not any(k in x for k in SKIP) and x not in GENERIC]
+            got = [x for x in names if not any(k in x for k in SKIP) and x not in GENERIC and not any(k in x for k in RISK_TAGS)]
             if got:
                 return got
         except Exception:
@@ -148,7 +153,7 @@ def core_concepts(code):
         j = json.loads(urllib.request.urlopen(
             urllib.request.Request(u2, headers=UA_EM), timeout=10).read())
         names = [x['f14'] for x in ((j.get('data') or {}).get('diff') or []) if isinstance(x, dict)]
-        return [x for x in names if not any(k in x for k in SKIP) and x not in GENERIC]
+        return [x for x in names if not any(k in x for k in SKIP) and x not in GENERIC and not any(k in x for k in RISK_TAGS)]
     except Exception:
         return []
 
