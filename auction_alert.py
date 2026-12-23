@@ -490,6 +490,9 @@ def main():
         q = Q.get(c)
         if not q or q['open'] <= 0 or r['prev_close'] <= 0:
             continue
+        # 2026-12-23: 与 seal_predict.py 同口径, ST/退市股不进竞价梯队与题材池
+        if 'ST' in q['name'] or '退' in q['name']:
+            continue
         vv = vols.get(c) or {}
         auc_today = vv.get(today_key)
         src = 'minute'
