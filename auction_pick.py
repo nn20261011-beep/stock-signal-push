@@ -166,6 +166,9 @@ def main():
         op = float(q.get('open') or 0)
         if pc <= 0 or op <= 0:
             continue
+        # 2026-12-23: 与 seal_predict.py 同口径, ST/退市股不进竞价选股
+        if 'ST' in q['name'] or '退' in q['name']:
+            continue
         gap = (op / pc - 1) * 100
         if gap >= GAP_MIN:
             cand[c] = dict(code=c, name=q['name'], prev=pc, open=op,
