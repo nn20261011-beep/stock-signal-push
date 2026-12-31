@@ -152,12 +152,14 @@ def send(subject, html):
 
 
 def claim_seal_lock(codes, now):
-    """原子把本轮命中票写入 GitHub 去重表。返回 True=抢到可发；False=另一轮已抢到/冲突。
-    无 token / 读失败 / 写异常 一律返回 True 照发（漏发比多发严重；本地文件仍做二次去重）。"""
+    """原子把本轮命中票写入 GitHub 去重表。
+    返回 list=本轮真正抢到的 code（只发这些）；[]=冲突/均已被发出，退出；
+    None=无 token 或 API 异常，降级照发全部（漏发比多发严重）。
+    2026-12-31: 原版返回 bool 导致部分重叠时把别轮已推的票一起发，改为返回 fresh 列表。"""
     token = os.environ.get('GH_TOKEN')
     if not token:
         print('seal: 无 GH_TOKEN，跳过原子锁继续发信', flush=True)
-        return True
+        return None
     today = now.strftime('%Y%m%d')
     api = ('https://api.github.com/repos/nn20261011-beep/stock-signal-push/contents/'
            '_push_logs/seal_sent_%s.json' % today)
@@ -173,14 +175,14 @@ def claim_seal_lock(codes, now):
     except urllib.error.HTTPError as e:
         if e.code != 404:
             print('seal: 读去重表失败 %s，跳过锁继续发信' % e.code, flush=True)
-            return True
+            return None
     except Exception as e:
         print('seal: 读去重表异常 %s，跳过锁继续发信' % e, flush=True)
-        return True
+        return None
     fresh = [c for c in codes if c not in sent]
     if not fresh:
         print('seal: 本轮命中票均已在去重表，退出', flush=True)
-        return False
+        return []
     for c in fresh:
         sent[c] = now.strftime('%H:%M')
     payload = json.dumps({
@@ -195,16 +197,16 @@ def claim_seal_lock(codes, now):
                                      method='PUT')
         urllib.request.urlopen(req, timeout=20).read()
         print('seal: 原子锁写入成功，本轮 %d 只可发' % len(fresh), flush=True)
-        return True
+        return fresh
     except urllib.error.HTTPError as e:
         if e.code in (409, 422):
             print('seal: 原子锁冲突 %s（另一轮已抢到），退出' % e.code, flush=True)
-            return False
+            return []
         print('seal: 原子锁写入失败 %s，继续发信' % e.code, flush=True)
-        return True
+        return None
     except Exception as e:
         print('seal: 原子锁异常 %s，继续发信' % e, flush=True)
-        return True
+        return None
 
 
 def main():
@@ -306,9 +308,15 @@ def main():
     # 记录本次推送的票（同一只当天不重复推，唯一保留的去重）
     # 2026-12-21: 原子去重(与竞价选股同套)。并发 workflow_run 各读旧本地文件
     # 导致同票重复推送；改为 GitHub Contents API 带 SHA 写入，冲突即退出。
-    if not dry and hits and not claim_seal_lock([h['code'] for h in hits], now):
-        return
-    if hits and not dry:
+    if not dry and hits:
+        granted = claim_seal_lock([h['code'] for h in hits], now)
+        if granted == []:
+            return
+        if granted is not None:
+            hits = [h for h in hits if h['code'] in set(granted)]
+            if not hits:
+                return
+        # 本地文件仅作二次快速去重，权威在 GitHub 原子锁
         for h in hits:
             sent[h['code']] = now.strftime('%H:%M')
         try:
