@@ -1,0 +1,53 @@
+name: pb-daily-update
+
+on:
+  schedule:
+    # 北京 15:35（UTC 07:35），交易日收盘后自动更新战法实验室回测
+    - cron: '35 7 * * 1-5'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pb-daily
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: 补涨停池（同花顺 dataapi）
+        env:
+          BACKTEST_DIR: ${{ github.workspace }}/backtest
+        run: python3 backtest/_pb_fill_pool.py
+
+      - name: 补 K 线（新浪日线，增量到最新交易日）
+        env:
+          BACKTEST_DIR: ${{ github.workspace }}/backtest
+        run: python3 backtest/_pb_fill_kline.py
+
+      - name: 重算回测与实时统计
+        working-directory: backtest
+        run: |
+          node replay_live.cjs
+          node gen_pattern_picks.cjs --write
+          node _slim_pb.cjs 490
+          node _opt_prm.cjs
+          node _pb_live_stats.cjs
+
+      - name: commit & push
+        run: |
+          git config user.name "pb-bot"
+          git config user.email "pb-bot@users.noreply.github.com"
+          git add pb_trades.js pb_live_stats.js backtest/pool_history.json backtest/name_cache.json backtest/kline_cache || true
+          git commit -m "pb update $(TZ=Asia/Shanghai date '+%F %H:%M')" || echo "no changes"
+          git pull --rebase origin main || true
+          git push origin main
