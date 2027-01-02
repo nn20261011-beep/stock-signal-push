@@ -1,14 +1,34 @@
 [universe] 2026-12-31 76 stocks
   ... 20 / 76 fail 0
   ... 40 / 76 fail 0
-  [retry0] 002212: guba throttled (page 2826 bytes)（等 20s）
-  [retry1] 002212: guba throttled (page 2826 bytes)（等 50s）
-  [retry0] 002048: guba throttled (page 2826 bytes)（等 20s）
-  [retry1] 002048: guba throttled (page 2826 bytes)（等 50s）
-  [retry0] 000158: guba throttled (page 2826 bytes)（等 20s）
-  [retry1] 000158: guba throttled (page 2826 bytes)（等 50s）
-  [retry0] 688262: guba throttled (page 2826 bytes)（等 20s）
-  [retry1] 688262: guba throttled (page 2826 bytes)（等 50s）
-  [retry0] 603626: guba throttled (page 2826 bytes)（等 20s）
-  [retry1] 603626: guba throttled (page 2826 bytes)（等 50s）
-[ABORT] 股吧限流（连续 5 只空页），终止且不写快照
+  [cooldown1] 002048: guba throttled (page 2826 bytes)（全局歇 300s）
+  [cooldown2] 002048: guba throttled (page 2826 bytes)（全局歇 300s）
+  [cooldown3] 002048: guba throttled (page 2826 bytes)（全局歇 300s）
+  [giveup] 002048 guba throttled (page 2826 bytes)
+  [giveup] 000158 guba throttled (page 2826 bytes)
+  [giveup] 688262 guba throttled (page 2826 bytes)
+  [giveup] 603626 guba throttled (page 2826 bytes)
+  [giveup] 601360 guba throttled (page 2826 bytes)
+  [giveup] 003040 guba throttled (page 2826 bytes)
+  [giveup] 603063 guba throttled (page 2826 bytes)
+  [giveup] 600857 guba throttled (page 2826 bytes)
+  [giveup] 000547 guba throttled (page 2826 bytes)
+  [giveup] 000938 guba throttled (page 2826 bytes)
+  ... 60 / 76 fail 10
+  [giveup] 003029 guba throttled (page 2826 bytes)
+  [giveup] 605133 guba throttled (page 2826 bytes)
+  [giveup] 002343 guba throttled (page 2826 bytes)
+  [giveup] 603052 guba throttled (page 2826 bytes)
+  [giveup] 000017 guba throttled (page 2826 bytes)
+  [giveup] 000948 guba throttled (page 2826 bytes)
+  [giveup] 688132 guba throttled (page 2826 bytes)
+  [giveup] 002197 guba throttled (page 2826 bytes)
+  [giveup] 600571 guba throttled (page 2826 bytes)
+  [giveup] 600850 guba throttled (page 2826 bytes)
+  [giveup] 688435 guba throttled (page 2826 bytes)
+  [giveup] 000890 guba throttled (page 2826 bytes)
+  [giveup] 601068 guba throttled (page 2826 bytes)
+  [giveup] 603138 guba throttled (page 2826 bytes)
+  [giveup] 002987 guba throttled (page 2826 bytes)
+  [giveup] 002912 guba throttled (page 2826 bytes)
+[done] /home/runner/work/stock-signal-push/stock-signal-push/sentiment_guba.js 7678 bytes; market bsi= 0.1805 bullPct= 23.9
