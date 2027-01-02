@@ -39,8 +39,17 @@ jobs:
           BACKTEST_DIR: ${{ github.workspace }}/backtest
         run: python3 backtest/_pb_fill_kline.py
 
-      - name: 股吧多空情绪快照（东财股吧，词表规则）
-        run: python3 sentiment/guba_sentiment.py
+      - name: 股吧多空情绪快照（东财股吧，词表规则；失败也回传日志便于诊断）
+        run: |
+          python3 sentiment/guba_sentiment.py 2>&1 | tee sentiment/last_run.log
+          code=${PIPESTATUS[0]}
+          git config user.name "pb-bot"
+          git config user.email "pb-bot@users.noreply.github.com"
+          git add sentiment/last_run.log || true
+          git commit -m "sentiment log $(TZ=Asia/Shanghai date '+%F %H:%M')" || true
+          git pull --rebase origin main || true
+          git push origin main || true
+          exit $code
 
       - name: 重算回测与实时统计
         working-directory: backtest
