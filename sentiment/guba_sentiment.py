@@ -156,7 +156,7 @@ def main():
                 consec_fail = 0
                 break
             except Exception as e:
-                wait = 8 + 15 * attempt
+                wait = 20 + 30 * attempt
                 print('  [retry%d] %s: %s（等 %ds）' % (attempt, code, e, wait))
                 time.sleep(wait)
         if texts is None:
@@ -175,7 +175,7 @@ def main():
                         'bsi': round((b - s) / total, 4) if total else None, 'rd': reads})
         if (i + 1) % 20 == 0:
             print('  ...', i + 1, '/', len(stocks), 'fail', fail)
-        time.sleep(2 + (i % 5) * 0.4)   # 低速爬取，避免触发股吧限流
+        time.sleep(4 + (i % 5) * 0.8)   # 低速爬取，避免触发股吧限流
     # 防御：大面积失败时绝不写空快照（避免把好数据冲掉），报错退出让 Actions 显示失败
     okCnt = sum(1 for r in results if r['p'] > 0)
     if len(stocks) and okCnt < len(stocks) * 0.5:
