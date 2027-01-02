@@ -5,6 +5,11 @@ on:
     # 北京 15:35（UTC 07:35），交易日收盘后自动更新战法实验室回测
     - cron: '35 7 * * 1-5'
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'sentiment/**'
+      - '.github/workflows/pb-daily.yml'
 
 permissions:
   contents: write
