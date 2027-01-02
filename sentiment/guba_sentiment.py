@@ -146,24 +146,25 @@ def main():
     mb = ms = mn = 0
     mposts = 0
     fail = 0
-    consec_fail = 0
+    cooldowns = [0]   # 全局限流冷却次数（闭包内自增）
+    def crawl(code):
+        # 股吧按请求速率限流：约40次/bursts。命中限流 → 全局冷却 300s 再试，最多 3 次冷却。
+        for attempt in range(4):
+            try:
+                return parse_list(code)
+            except Exception as e:
+                if cooldowns[0] >= 3 or attempt >= 3:
+                    print('  [giveup]', code, str(e)[:60], flush=True)
+                    return None
+                cooldowns[0] += 1
+                print('  [cooldown%d] %s: %s（全局歇 300s）' % (cooldowns[0], code, str(e)[:60]), flush=True)
+                time.sleep(300)
+        return None
     for i, st in enumerate(stocks):
         code = st['c']
-        texts = None
-        for attempt in range(2):
-            try:
-                texts = parse_list(code)
-                consec_fail = 0
-                break
-            except Exception as e:
-                wait = 20 + 30 * attempt
-                print('  [retry%d] %s: %s（等 %ds）' % (attempt, code, e, wait))
-                time.sleep(wait)
+        texts = crawl(code)
         if texts is None:
             fail += 1
-            consec_fail += 1
-            if consec_fail >= 5:
-                raise SystemExit('[ABORT] 股吧限流（连续 %d 只空页），终止且不写快照' % consec_fail)
             texts = []
         b, s, n, ad, reads = score(texts)
         total = b + s + n
