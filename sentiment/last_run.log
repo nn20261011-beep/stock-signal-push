@@ -1,0 +1,14 @@
+[universe] 2026-12-31 76 stocks
+  ... 20 / 76 fail 0
+  ... 40 / 76 fail 0
+  [retry0] 002212: guba throttled (page 2826 bytes)（等 20s）
+  [retry1] 002212: guba throttled (page 2826 bytes)（等 50s）
+  [retry0] 002048: guba throttled (page 2826 bytes)（等 20s）
+  [retry1] 002048: guba throttled (page 2826 bytes)（等 50s）
+  [retry0] 000158: guba throttled (page 2826 bytes)（等 20s）
+  [retry1] 000158: guba throttled (page 2826 bytes)（等 50s）
+  [retry0] 688262: guba throttled (page 2826 bytes)（等 20s）
+  [retry1] 688262: guba throttled (page 2826 bytes)（等 50s）
+  [retry0] 603626: guba throttled (page 2826 bytes)（等 20s）
+  [retry1] 603626: guba throttled (page 2826 bytes)（等 50s）
+[ABORT] 股吧限流（连续 5 只空页），终止且不写快照
