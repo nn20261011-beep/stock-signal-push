@@ -34,6 +34,9 @@ jobs:
           BACKTEST_DIR: ${{ github.workspace }}/backtest
         run: python3 backtest/_pb_fill_kline.py
 
+      - name: 股吧多空情绪快照（东财股吧，词表规则）
+        run: python3 sentiment/guba_sentiment.py
+
       - name: 重算回测与实时统计
         working-directory: backtest
         run: |
@@ -47,7 +50,7 @@ jobs:
         run: |
           git config user.name "pb-bot"
           git config user.email "pb-bot@users.noreply.github.com"
-          git add pb_trades.js pb_live_stats.js backtest/pool_history.json backtest/name_cache.json backtest/kline_cache || true
+          git add pb_trades.js pb_live_stats.js sentiment_guba.js backtest/pool_history.json backtest/name_cache.json backtest/kline_cache || true
           git commit -m "pb update $(TZ=Asia/Shanghai date '+%F %H:%M')" || echo "no changes"
           git pull --rebase origin main || true
           git push origin main
